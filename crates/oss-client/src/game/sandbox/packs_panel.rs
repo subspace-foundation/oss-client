@@ -149,6 +149,10 @@ impl Sandbox {
         // Its saved data and look overrides are this zone's, as a zone pack's.
         self.sync_pack_zone();
         let letter = self.pack_list.letter_key_allowed(id);
+        // A personal HUD style runs only as the player's pick: the HUD part
+        // of the API only, ranked as a style.
+        self.pack_host
+            .set_style(self.pack_list.picked_style().map(String::from));
         let out = self
             .pack_host
             .start_personal(&pack, self.pack_reserved.clone(), letter);
@@ -278,29 +282,38 @@ impl Sandbox {
         self.pack_host.set_zone(zone.as_deref());
     }
 
-    /// The HUD menu's S: the next of the zone's HUD styles, then none, and
-    /// round again. The style picked before stops and the new one starts;
-    /// the pick is kept for this zone.
+    /// The HUD menu's S: the next HUD style, the zone's then the player's
+    /// own, then none, and round again. The style picked before stops and
+    /// the new one starts; the pick is kept for this zone.
     pub(super) fn next_hud_style(&mut self) {
         let styles = self.pack_list.styles();
         if styles.is_empty() {
-            self.message("This zone offers no HUD style.", color::YELLOW);
+            self.message(
+                "This zone offers no HUD style, and you have none of your own.",
+                color::YELLOW,
+            );
             return;
         }
         let at = self
             .pack_list
-            .picked_style()
-            .and_then(|id| styles.iter().position(|(s, _)| s == id));
+            .style_pick()
+            .and_then(|key| styles.iter().position(|(s, _)| s == key));
         let next = match at {
             None => styles.first(),
             Some(i) => styles.get(i + 1),
         };
-        let pick = next.map(|(id, _)| id.clone());
-        let choices = self.pack_list.pick_style(pick.clone());
-        self.pack_host.set_style(pick);
+        let pick = next.map(|(key, _)| key.clone());
+        let choices = self.pack_list.pick_style(pick);
+        self.pack_host
+            .set_style(self.pack_list.picked_style().map(String::from));
         self.apply_switches(choices);
         let text = match next {
-            Some((id, name)) => match self.pack_list.zone_row(id) {
+            Some((key, name)) => match self.pack_list.style_row(key) {
+                Some(row) if row.entry.is_some() && self.pack_list.personal_styles_barred() => {
+                    format!(
+                        "HUD style: {name}, kept off: this arena doesn't allow your own styles."
+                    )
+                }
                 Some(row) if row.state != State::On => format!(
                     "HUD style: {name}, {}.",
                     row.reason().unwrap_or_else(|| row.state_word().into())
@@ -312,11 +325,37 @@ impl Sandbox {
         self.message(text, color::YELLOW);
     }
 
-    /// The name of the HUD style picked here, for the HUD menu.
+    /// The name of the HUD style picked here, for the HUD menu; one of the
+    /// player's own is marked as theirs.
     pub(super) fn hud_style_name(&self) -> Option<String> {
-        let id = self.pack_list.picked_style()?;
-        let row = self.pack_list.zone_row(id)?;
-        Some(row.name.clone())
+        let row = self.pack_list.picked_row()?;
+        Some(match row.entry {
+            Some(_) => format!("{} (yours)", row.name),
+            None => row.name.clone(),
+        })
+    }
+
+    /// Follows the arena's `HUD_POLICY` on the player's own HUD styles, each
+    /// frame: a picked personal style stops in an arena that disallows
+    /// them, and starts again where they are allowed or the arena sent no
+    /// policy (and offline). A zone pack's style is left alone.
+    pub(super) fn follow_personal_style_policy(&mut self) {
+        let allowed = self
+            .net
+            .as_ref()
+            .and_then(|n| n.session.hud_policy())
+            .is_none_or(|p| p.personal_styles);
+        let choices = self.pack_list.set_personal_styles(allowed);
+        if choices.is_empty() {
+            return;
+        }
+        self.apply_switches(choices);
+        if !allowed {
+            self.message(
+                "This arena doesn't allow your own HUD style: it is off here.",
+                color::YELLOW,
+            );
+        }
     }
 
     /// The menu's P: puts the list up, with the cache counted afresh.
@@ -1463,7 +1502,10 @@ mod tests {
         let mut s = super::Sandbox::for_test();
         s.open_hud_menu();
         press_s(&mut s);
-        assert!(said(&s, "This zone offers no HUD style."));
+        assert!(said(
+            &s,
+            "This zone offers no HUD style, and you have none of your own."
+        ));
 
         let id = "example.arena-clock";
         let (listing, mut pack) = zone_pack("arena-clock", id, 1);
@@ -2442,16 +2484,21 @@ mod tests {
         use super::zone_pack;
         use crate::game::pack_list::State;
 
-        /// A zone that logs the player in and grants `hud_layout`.
+        /// A zone that logs the player in and grants `hud_layout`, and the
+        /// `personal_packs` scopes in `personal`.
         struct Zone {
             server: oss_net::Server<u8>,
+            personal: Vec<u8>,
         }
 
         impl Zone {
             fn new() -> Self {
                 let mut server = oss_net::Server::new(oss_net::Config::server());
                 server.add_acceptor(Box::new(oss_net::VieAcceptor::default()));
-                Zone { server }
+                Zone {
+                    server,
+                    personal: Vec::new(),
+                }
             }
 
             fn send(&mut self, packet: &impl Packet) {
@@ -2482,6 +2529,7 @@ mod tests {
                             ext_protocol: ext::PROTO,
                             caps: Capabilities {
                                 hud_layout: true,
+                                personal_packs: self.personal.clone(),
                                 ..Capabilities::default()
                             },
                             packs: Vec::new(),
@@ -2589,6 +2637,86 @@ mod tests {
             events(&mut s);
             assert_eq!(s.hud_state().pack_slots, None, "a new arena, no rule yet");
             assert!(s.pack_host.runs_as_style(id), "still the style");
+        }
+
+        /// #672: the player's own style, picked for this zone, starts as the
+        /// style once the zone grants personal packs, stops in an arena whose
+        /// policy disallows personal styles, and starts again in the next
+        /// arena, which has sent no policy.
+        #[test]
+        fn a_personal_style_follows_the_arenas_policy() {
+            use crate::game::input::InputState;
+            let examples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+            let dir =
+                std::env::temp_dir().join(format!("oss-personal-style-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::copy(examples.join("compact-hud.zip"), dir.join("mine.zip")).unwrap();
+            let id = "foundation.compact-hud";
+            let mut zone = Zone::new();
+            zone.personal = vec![ext::personal_scope::HUD_STYLE];
+            let mut now = 0;
+            let mut s = Sandbox::for_test();
+            let cfg = oss_session::SessionConfig {
+                name: "tester".into(),
+                ..Default::default()
+            };
+            // The game offers both scopes ([`crate::game::online`]).
+            let mut cfg = cfg;
+            if let Some(caps) = cfg.extensions.as_mut() {
+                caps.personal_packs =
+                    vec![ext::personal_scope::ALL, ext::personal_scope::HUD_STYLE];
+            }
+            let mut net =
+                crate::game::online::Online::detached(oss_session::Session::new(cfg, 0, 1));
+            net.set_server("a.example:5000");
+            s.net = Some(net);
+            s.load_personal_packs(&dir);
+            assert!(!s.pack_host.is_running(id), "no grant yet");
+            pump(&mut s, &mut zone, &mut now, 2_000);
+            events(&mut s);
+            assert!(!s.pack_host.is_running(id), "granted, not picked");
+            // The HUD menu's S: the zone has no style, so the first is yours.
+            s.open_hud_menu();
+            s.hud_edit_input(
+                &[crate::game::input::Stroke::press(
+                    winit::keyboard::KeyCode::KeyS,
+                )],
+                false,
+            );
+            assert_eq!(s.pack_list.style_pick(), Some("personal:mine.zip"));
+            assert!(
+                s.pack_host.runs_as_style(id),
+                "granted: it runs as the style"
+            );
+            assert_eq!(s.hud_style_name().as_deref(), Some("Compact HUD (yours)"));
+
+            let mut input = InputState::default();
+            zone.send(&PlayerId {
+                pid: 3,
+                arena: None,
+            });
+            zone.policy(0x03bf, false);
+            pump(&mut s, &mut zone, &mut now, 500);
+            events(&mut s);
+            s.update(&mut input);
+            assert!(!s.pack_host.is_running(id), "this arena keeps it off");
+            assert!(
+                s.chat
+                    .lines(2000, 100)
+                    .iter()
+                    .any(|l| l.text.contains("doesn't allow your own HUD style"))
+            );
+
+            zone.send(&PlayerId {
+                pid: 3,
+                arena: None,
+            });
+            pump(&mut s, &mut zone, &mut now, 500);
+            events(&mut s);
+            s.update(&mut input);
+            assert!(s.pack_host.runs_as_style(id), "no policy here: it runs");
+            let _ = std::fs::remove_dir_all(&dir);
         }
     }
 }

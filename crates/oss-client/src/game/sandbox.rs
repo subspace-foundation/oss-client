@@ -1643,6 +1643,7 @@ impl Sandbox {
             })
             .collect();
         self.update_pack_reserved(input);
+        self.follow_personal_style_policy();
         for pack in std::mem::take(&mut self.pack_pending) {
             let id = &pack.manifest.pack_id;
             // The list may have changed its mind since the pack was queued:
@@ -3310,7 +3311,10 @@ impl Sandbox {
                 ..sheet_pack(p)
             })
             .collect();
-        let style = self.pack_list.style_sheet_pack(&self.packs).map(sheet_pack);
+        let style = self
+            .pack_list
+            .style_sheet_pack(&self.packs, &self.personal_packs)
+            .map(sheet_pack);
         art::stock_overrides(&self.lvz.art_overrides, &packs, &personal, style.as_ref())
     }
 
@@ -3373,7 +3377,9 @@ impl Sandbox {
     /// when that changed since the last call: the atlas needs rebuilding.
     fn note_sheet_packs(&mut self) -> bool {
         use oss_session::stock_sheets::Origin;
-        let style = self.pack_list.style_sheet_pack(&self.packs);
+        let style = self
+            .pack_list
+            .style_sheet_pack(&self.packs, &self.personal_packs);
         let now: Vec<(Origin, String, [u8; 32])> = self
             .pack_list
             .sheet_packs(&self.packs)
