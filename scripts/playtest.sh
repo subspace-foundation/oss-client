@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# A local play test: a zone of your own with the example packs on offer
-# (Voice Menu, Arena Clock, Chimes and Kill Streak, all optional) and extended positions on, two bots flying in it, and the graphical client
-# joined to it, so the new pieces can be tried by hand.
+# A local play test: a zone of your own with seven example packs on offer
+# (Voice Menu, Arena Clock, Chimes, Kill Streak, Zone Commands, Lighting and
+# Time Trial, all optional) and extended positions on, two bots flying in it,
+# and the graphical client joined to it, so the new pieces can be tried by
+# hand.
 #
 #   1. builds oss-server and oss-bot, and oss-client unless --no-client
 #      (release);
@@ -241,7 +243,7 @@ if [ -n "$no_client" ]; then
 			fail "Bot-$b never reached the arena (see $work/bot-$b.log)"
 		grep -q "pack example.voice-menu $pack_version ready" "$work/bot-$b.log" ||
 			fail "Bot-$b has no Voice Menu pack (see $work/bot-$b.log)"
-		for id in example.arena-clock example.chimes example.kill-streak example.zone-commands foundation.time-trial; do
+		for id in example.arena-clock example.chimes example.kill-streak example.zone-commands example.lighting foundation.time-trial; do
 			grep -q "pack $id [0-9.]* ready" "$work/bot-$b.log" ||
 				fail "Bot-$b has no $id pack (see $work/bot-$b.log)"
 		done
@@ -304,8 +306,13 @@ $([ -n "$classic" ] && echo "Classic run: the client offers no extensions, so it
   Zone Commands the zone's commands on a key (F10, or the first free of
                F10-F8), if the zone sends its list. In chat, ? then Tab
                completes a command name.
+  Lighting     no key: shots, mines, explosions, thrust, portals and ships
+               light the walls and map objects round them.
+  Time Trial   a race against the clock through gates drawn in the arena:
+               fly through START, then each gate in order. In an arena
+               with no course it shows nothing.
   Packs menu   Esc, then P: every pack, what it is doing, and a switch to
-               turn each one off (all five are optional here) or mute it.
+               turn each one off (all seven are optional here) or mute it.
   Net graph    F12 three times: ping, jitter, loss, traffic, and the
                packets carrying positions by encoding. With extensions they
                arrive as POS_EXT; with --classic as the original packets.
