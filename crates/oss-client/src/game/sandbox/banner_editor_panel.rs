@@ -845,6 +845,8 @@ mod tests {
         let mut input = InputState::default();
         press(&mut s, &mut input, KeyCode::Escape, None);
         press(&mut s, &mut input, KeyCode::KeyB, Some('b'));
+        let editor = s.banner_editor.as_ref().expect("B opens the editor");
+        assert_eq!(editor.status(), None, "the B that opens it loads nothing");
         press(&mut s, &mut input, KeyCode::KeyB, Some('b'));
         let editor = s.banner_editor.as_ref().expect("up");
         assert!(

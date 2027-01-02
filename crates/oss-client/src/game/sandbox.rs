@@ -3395,9 +3395,11 @@ impl Sandbox {
         true
     }
 
-    /// The pack that lights this zone; see [`super::pack_list::PackList::lighting_pack`].
+    /// The pack that lights this zone for the player, a running personal
+    /// pack's first; see [`super::pack_list::PackList::lighting_pack`].
     fn lighting_pack(&self) -> Option<&oss_session::pack::Pack> {
-        self.pack_list.lighting_pack(&self.packs)
+        self.pack_list
+            .lighting_pack(&self.packs, &self.personal_packs)
     }
 
     /// Hands the renderer's lighting the new atlas, with the lighting pack's
@@ -6117,6 +6119,47 @@ mod tests {
         assert!(s.note_sheet_packs(), "granted");
         let (sheets, _) = s.sheet_overrides();
         assert_eq!(sheets["ship3"].pixel(0, 0).unwrap(), [200, 0, 0, 255]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #638: the example lighting pack, kept as a personal pack, lights the
+    /// game offline while it runs; turned off in the Packs menu, it doesn't.
+    /// In a session whose zone grants no personal packs it lights nothing.
+    #[cfg(feature = "scripts")]
+    #[test]
+    fn a_personal_lighting_pack_lights_only_while_it_runs() {
+        use crate::game::input::InputState;
+        let examples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+        let dir = std::env::temp_dir().join(format!("oss-personal-light-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let folder = dir.join("personal-packs");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::copy(examples.join("lighting.zip"), folder.join("light.zip")).unwrap();
+        let lit = |s: &super::Sandbox| s.lighting_pack().map(|p| p.manifest.pack_id.clone());
+        let mut input = InputState::default();
+
+        let mut s = super::Sandbox::for_test();
+        s.load_personal_packs(&folder);
+        s.update(&mut input);
+        assert_eq!(lit(&s).as_deref(), Some("example.lighting"), "offline");
+        s.pack_list.selected = s
+            .pack_list
+            .rows
+            .iter()
+            .position(|r| r.entry.as_deref() == Some("light.zip"))
+            .unwrap();
+        let choice = s.pack_list.toggle_selected().unwrap();
+        s.apply_switches(vec![choice]);
+        assert_eq!(lit(&s), None, "turned off");
+
+        let session = oss_session::Session::new(oss_session::SessionConfig::default(), 0, 1);
+        let mut net = crate::game::online::Online::detached(session);
+        net.set_server("a.example:5000");
+        let mut s = super::Sandbox::for_test();
+        s.net = Some(net);
+        s.load_personal_packs(&folder);
+        s.update(&mut input);
+        assert_eq!(lit(&s), None, "no grant");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
