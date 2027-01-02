@@ -45,24 +45,29 @@ impl Run {
         Self { script, now: 0 }
     }
 
-    /// The window's place after one `on_draw_hud` call on this screen.
+    /// Window `w`'s place after one `on_draw_hud` call on this screen.
     fn draw(&mut self, screen: Screen) -> (f64, f64) {
+        self.draw_all(screen)["w"]
+    }
+
+    /// Every window's place, by id, after one `on_draw_hud` call.
+    fn draw_all(&mut self, screen: Screen) -> BTreeMap<String, (f64, f64)> {
         self.now += 10;
         let o = self.script.draw(Layer::Hud, screen, self.now);
         assert!(o.result.is_ok(), "{o:?}");
         o.effects
             .iter()
-            .find_map(|e| match e {
+            .filter_map(|e| match e {
                 Effect::Draw {
                     op: DrawOp::Widget(w),
                     ..
-                } if w.id == "w" => match w.kind {
-                    Kind::Window { x, y, .. } => Some((x, y)),
+                } => match w.kind {
+                    Kind::Window { x, y, .. } => Some((w.id.clone(), (x, y))),
                     _ => None,
                 },
                 _ => None,
             })
-            .expect("the window is drawn")
+            .collect()
     }
 
     fn drop_at(&mut self, at: (f64, f64)) {
@@ -219,6 +224,8 @@ fn an_undragged_window_stays_where_asked() {
 end";
     let mut r = Run::with(EDGE, Places::default());
     for _ in 0..3 {
-        assert_eq!(r.draw(screen(1024.0, 768.0)), (1004.0, 760.0));
+        let at = r.draw_all(screen(1024.0, 768.0));
+        assert_eq!(at["w"], (1004.0, 760.0));
+        assert_eq!(at["badge"], (0.0, 0.0));
     }
 }
