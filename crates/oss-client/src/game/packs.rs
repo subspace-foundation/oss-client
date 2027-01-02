@@ -6400,9 +6400,17 @@ end";
         route_key(&mut packs, "F8");
         route_key(&mut packs, "S");
         assert!(
-            hud_text(&mut packs).contains(&"S again: save, best reset".to_owned()),
-            "a fresh capture asks again"
+            hud_text(&mut packs).contains(&"S again: drop yours".to_owned()),
+            "a fresh capture asks again, and one gate is no course"
         );
+
+        // Backspace takes a gate off and a letter off what goes back; a
+        // digit is a message too.
+        route_key(&mut packs, "A");
+        route_key(&mut packs, "Backspace");
+        let (_, out) = route_key(&mut packs, "7");
+        assert_eq!(chat(&out), ["s7"]);
+        assert!(hud_text(&mut packs).contains(&"Course editor: 1 gates".to_owned()));
     }
 
     /// Saving a course of the player's own resets their best lap on it, so

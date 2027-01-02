@@ -23,8 +23,8 @@
 -- (its pack settings, which staff set up in game), and courses.lua by
 -- arena name.
 --
--- The editor key (F8, or F9 or F10 when the player has bound the game to
--- it; the client refuses a pack the game's keys) opens the course editor,
+-- The editor key (F8, or F9 or F10 when the player has bound a game key to
+-- it, since the client keeps those from packs) opens the course editor,
 -- which takes the keyboard's letters while it is open: A puts a gate where
 -- your ship is, D (or Backspace) takes the last one off, S then S again
 -- saves the course for you alone (and prints it, ready for courses.lua),
@@ -72,6 +72,7 @@ local KEYS = {}            -- 'edit' and 'setup' -> the key bound for each
 local F_KEYS = { 'F8', 'F9', 'F10' }
 local captured = false     -- the editor holds the keyboard's letters
 local typed = ''           -- the letters it took since then, for the chat line
+local MAX_TYPED = 64       -- more is not a message being written
 local confirm = false      -- S was pressed once: the next S saves
 local arena                -- the arena's name, or nil
 -- The arena's courses, each { name, gates = { {x, y, r}, ... }, finish =
@@ -805,7 +806,11 @@ function on_ui_event(ev)
     if types(ev.key) then hand_back(ev.key:lower()) end
     return
   end
-  if types(ev.key) then typed = typed .. ev.key:lower() end
+  if ev.key == 'Backspace' then
+    typed = typed:sub(1, -2)
+  elseif #typed < MAX_TYPED then
+    typed = typed .. ev.key:lower()
+  end
   if ev.key ~= 'S' then confirm = false end
   if ev.key == 'A' and me and me.x then
     draft[#draft + 1] = { math.floor(me.x), math.floor(me.y), #draft == 0 and 128 or 112 }
@@ -842,7 +847,7 @@ function on_ui_event(ev)
       show('Course saved: ' .. #draft .. ' gates', 'green', 3)
     else
       oss.save(key('course'), nil)
-      show("Back to the zone's course", 'green', 3)
+      show('Your own course dropped', 'green', 3)
     end
     forget_best()
     close_editor()
@@ -1024,7 +1029,12 @@ local function panel(ui)
     ui.text(cx, y + 32, 'A add  D remove  S save', { align = 'center' })
     local k = setup and KEYS.setup or KEYS.edit
     if confirm then
-      local what = setup and 'S again: save for all' or 'S again: save, best reset'
+      local what
+      if #draft < 2 then
+        what = setup and 'S again: remove it' or 'S again: drop yours'
+      else
+        what = setup and 'S again: save for all' or 'S again: save, best reset'
+      end
       ui.text(cx, y + 46, what, { color = 'yellow', align = 'center' })
     elseif captured then
       ui.text(cx, y + 46, 'Esc or ' .. k .. ' cancels', { align = 'center' })
