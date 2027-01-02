@@ -126,8 +126,8 @@ function card.draw(ui, S, name, own, pm)
 
   -- Always the same place: the client draws the window where the player
   -- dropped it instead, and keeps it on screen, while the pack asks for
-  -- this one. Resizing the game's window while it runs moves the right
-  -- edge, so the pack asks for a new place and the client forgets the drop.
+  -- this one. Resizing the game's window moves the right edge, and so the
+  -- place asked for; the client keeps the drop through that too.
   local x, y = place(ui)
   local cx, cy, cw = ui.window('card', x, y, w, h,
     { title = title, closable = true, draggable = true })

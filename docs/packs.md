@@ -560,7 +560,10 @@ end
 - **Windows.** The player may drag a `draggable` window. It stays where it
   was dropped while the pack keeps drawing it at the same `x, y`, and the
   client remembers the place for the pack and window `id`, held on screen.
-  Drawing it at a different `x, y` moves it there.
+  Drawing it at a different `x, y` moves it there, except when the HUD's
+  size has just changed (a window resize, fullscreen or a UI-scale change):
+  in that `on_draw_hud` call and the next, a new `x, y` keeps the player's
+  place, so a window anchored to an edge stays where it was dropped.
 - **Text fields and focus.** A field takes keys only while it has focus. The
   player gives it focus with a click. A pack can give it focus with
   `focus = true` only in the first `on_draw_hud` after the player pressed
@@ -706,9 +709,10 @@ effects, ship auras). For the player that means:
   Packs menu can turn it off like any optional pack;
 - Settings, Video, **Show cosmetics** (on by default; `[effects] show_cosmetics` in the
   settings file) turns off all of them at once, along with ship skins. With it off, no
-  cosmetic pack runs, ones that arrive later don't start, and the Packs menu shows them
-  as "off: Show cosmetics is off". Turning it back on starts them again, except any the
-  player turned off one by one.
+  cosmetic pack from the zone (or a `--pack`) runs, ones that arrive later don't start,
+  and the Packs menu shows them as "off: Show cosmetics is off". Turning it back on starts
+  them again, except any the player turned off one by one. The player's own personal
+  packs aren't affected.
 
 The flag is the pack's own claim; it gives the pack no extra trust.
 
