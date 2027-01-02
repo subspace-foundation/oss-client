@@ -1902,7 +1902,10 @@ impl Packs {
         let was = std::mem::replace(&mut self.chat_open, true);
         self.mark_capture_elsewhere();
         self.chat_open = was;
-        self.release_capture_for(Release::Typing)
+        let out = self.release_capture_for(Release::Typing);
+        // And each pack's state back to the line as the host last said.
+        self.mark_capture_elsewhere();
+        out
     }
 
     fn release_capture_for(&mut self, reason: Release) -> Vec<Request> {
@@ -6280,6 +6283,205 @@ end";
             got(&["F8", "F9", "F10"], &[]),
             key("F8"),
             "shared with a pack"
+        );
+    }
+
+    /// oss-client#699: entering an arena with no course, Time Trial draws no
+    /// panel but says so once in a banner, with its editor key, or that none
+    /// is free; an arena with a course shows no such banner.
+    #[test]
+    fn time_trial_says_once_that_an_arena_has_no_course() {
+        let banner = |game: &[&str], arena: &str| {
+            let mut reserved = default_reserved();
+            reserved.extend(game.iter().map(|k| k.to_string()));
+            let mut packs = on_test_clock();
+            packs.start(&load_example("time-trial"), 4, reserved.clone());
+            packs.arena(Some(arena));
+            fly(
+                &mut packs,
+                &mut None,
+                0.2,
+                at(2000.0, 2000.0),
+                arena,
+                &reserved,
+            );
+            last_hud_text(&mut packs)
+                .into_iter()
+                .filter(|t| t.starts_with("No course here"))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(banner(&[], "nowhere"), ["No course here: F8 lays one"]);
+        assert_eq!(
+            banner(&["F8", "F9", "F10"], "nowhere"),
+            ["No course here, and no key is free for the editor"]
+        );
+        assert!(banner(&[], "scf").is_empty(), "scf has a course");
+
+        // The zone's course arriving just after the entry (a connection's
+        // first arena, with the pack already on disk) takes it down.
+        let free = default_reserved();
+        let mut packs = on_test_clock();
+        packs.start(&load_example("time-trial"), 4, free.clone());
+        packs.arena(Some("nowhere"));
+        fly(
+            &mut packs,
+            &mut None,
+            0.2,
+            at(2000.0, 2000.0),
+            "nowhere",
+            &free,
+        );
+        let no_course = |packs: &mut Packs| {
+            last_hud_text(packs)
+                .iter()
+                .any(|t| t.starts_with("No course here"))
+        };
+        assert!(no_course(&mut packs));
+        packs.settings(
+            Some(4),
+            Some(oss_sandbox::client::PackSettings {
+                revision: 1,
+                entries: [(
+                    "course.1".to_string(),
+                    b"v1|Hall Run|7968,7520,80;8576,6800,80;7376,6800,80|".to_vec(),
+                )]
+                .into(),
+                can_configure: false,
+            }),
+        );
+        fly(
+            &mut packs,
+            &mut None,
+            0.2,
+            at(2000.0, 2000.0),
+            "nowhere",
+            &free,
+        );
+        assert!(!no_course(&mut packs), "{:?}", last_hud_text(&mut packs));
+        assert!(
+            last_hud_text(&mut packs)
+                .iter()
+                .any(|t| t.contains("Hall Run")),
+            "the zone's course is raced: {:?}",
+            last_hud_text(&mut packs)
+        );
+    }
+
+    /// Zone staff with no course in the arena are told Setup's key too,
+    /// whether the zone's settings came before the arena entry or just after
+    /// it (the banner then changes for the time it had left, and goes when
+    /// that is up); a player who may not set courses up is not. A banner
+    /// still showing when the player enters the next arena goes.
+    #[test]
+    fn time_trial_tells_staff_setups_key_with_no_course() {
+        let zone = |staff: bool| oss_sandbox::client::PackSettings {
+            revision: 1,
+            entries: Default::default(),
+            can_configure: staff,
+        };
+        let free = default_reserved();
+        let banner = |packs: &mut Packs| -> Vec<String> {
+            last_hud_text(packs)
+                .into_iter()
+                .filter(|t| t.starts_with("No course here"))
+                .collect()
+        };
+        let staff = "No course here: F8 lays one, F9 sets one for the zone";
+
+        // Settings before the entry.
+        let mut packs = on_test_clock();
+        packs.start(&load_example("time-trial"), 4, free.clone());
+        packs.settings(Some(4), Some(zone(true)));
+        packs.arena(Some("nowhere"));
+        fly(
+            &mut packs,
+            &mut None,
+            0.2,
+            at(2000.0, 2000.0),
+            "nowhere",
+            &free,
+        );
+        assert_eq!(banner(&mut packs), [staff]);
+
+        // Just after it: the banner gains Setup's key, and still goes five
+        // seconds after the entry.
+        let mut packs = on_test_clock();
+        packs.start(&load_example("time-trial"), 4, free.clone());
+        packs.arena(Some("nowhere"));
+        fly(
+            &mut packs,
+            &mut None,
+            0.2,
+            at(2000.0, 2000.0),
+            "nowhere",
+            &free,
+        );
+        assert_eq!(banner(&mut packs), ["No course here: F8 lays one"]);
+        packs.settings(Some(4), Some(zone(true)));
+        fly(
+            &mut packs,
+            &mut None,
+            0.2,
+            at(2000.0, 2000.0),
+            "nowhere",
+            &free,
+        );
+        assert_eq!(banner(&mut packs), [staff]);
+        fly(
+            &mut packs,
+            &mut None,
+            4.8,
+            at(2000.0, 2000.0),
+            "nowhere",
+            &free,
+        );
+        assert!(banner(&mut packs).is_empty(), "five seconds are up");
+        // Settings once it has gone (a new revision, so the pack hears
+        // them) show nothing again.
+        let mut again = zone(true);
+        again.revision = 2;
+        packs.settings(Some(4), Some(again));
+        fly(
+            &mut packs,
+            &mut None,
+            0.2,
+            at(2000.0, 2000.0),
+            "nowhere",
+            &free,
+        );
+        assert!(banner(&mut packs).is_empty(), "not shown again");
+
+        // Not staff: no Setup key.
+        let mut packs = on_test_clock();
+        packs.start(&load_example("time-trial"), 4, free.clone());
+        packs.arena(Some("nowhere"));
+        fly(
+            &mut packs,
+            &mut None,
+            0.2,
+            at(2000.0, 2000.0),
+            "nowhere",
+            &free,
+        );
+        packs.settings(Some(4), Some(zone(false)));
+        fly(
+            &mut packs,
+            &mut None,
+            0.2,
+            at(2000.0, 2000.0),
+            "nowhere",
+            &free,
+        );
+        assert_eq!(banner(&mut packs), ["No course here: F8 lays one"]);
+
+        // The next arena, which has a course, takes a banner still showing
+        // down.
+        packs.arena(Some("scf"));
+        fly(&mut packs, &mut None, 0.2, at(2000.0, 2000.0), "scf", &free);
+        assert!(
+            banner(&mut packs).is_empty(),
+            "{:?}",
+            last_hud_text(&mut packs)
         );
     }
 

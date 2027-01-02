@@ -3865,7 +3865,7 @@ mod action_keys {
         let said = s.pack_host.console_text();
         let tail = said[said.len() - 3..].to_vec();
         assert!(tail[0].ends_with("released typing"), "{said:?}");
-        assert!(!tail[1].ends_with("again true"), "{said:?}");
+        assert!(tail[1].ends_with("again false"), "{said:?}");
         assert!(!s.pack_host.capture_held(), "{said:?}");
     }
 

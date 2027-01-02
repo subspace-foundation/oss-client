@@ -631,6 +631,34 @@ local function close_editor()
   captured = false
 end
 
+-- Entering an arena with no course says so once, with the key that lays
+-- one: the pack draws nothing else there. The banner shown is kept, so that
+-- settings arriving just after can take it down (a course came) or add
+-- Setup's key to it (the zone lets this player set courses up).
+local no_course_text = nil
+
+local function no_course_line()
+  local text = KEYS.edit and ('No course here: ' .. KEYS.edit .. ' lays one')
+    or 'No course here, and no key is free for the editor'
+  if may_setup() then text = text .. ', ' .. KEYS.setup .. ' sets one for the zone' end
+  return text
+end
+
+-- Whether the no-course banner is still on screen.
+local function no_course_showing()
+  return no_course_text ~= nil and banner == no_course_text and banner_left > 0
+end
+
+local function say_no_course()
+  -- One still showing from the arena before goes first.
+  if no_course_showing() then banner_left = 0 end
+  no_course_text = nil
+  if course then return end
+  local text = no_course_line()
+  show(text, 'yellow', 5)
+  no_course_text = text
+end
+
 function on_arena_enter(name)
   arena = name
   stop()
@@ -638,8 +666,11 @@ function on_arena_enter(name)
   last_x = nil
   bind_setup()
   load_course()
-  -- Settings that came with the arena entry arrive before this hook.
+  -- The zone's settings may come before this hook or just after it (a
+  -- connection's first arena, with the pack already on disk): on_settings
+  -- then loads the course and takes the banner down.
   report_zone_courses()
+  say_no_course()
 end
 
 function on_arena_leave()
@@ -660,6 +691,17 @@ function on_settings()
     reload_due = true -- after this lap
   else
     load_course()
+  end
+  -- Settings that came after the arena entry: with a course now, the banner
+  -- saying there is none goes; with none still, it says what the player may
+  -- do now, for the time it had left. One that has gone is not shown again.
+  if no_course_showing() then
+    if course then
+      banner_left = 0
+    else
+      banner = no_course_line()
+      no_course_text = banner
+    end
   end
   report_zone_courses()
 end
@@ -1048,16 +1090,8 @@ local function panel(ui)
     end
     return
   end
-  if not course then
-    ui.text(cx, y + 24, 'No course in this arena', { align = 'center' })
-    if KEYS.edit then
-      ui.text(cx, y + 40, KEYS.edit .. ' lays one', { color = 'yellow', align = 'center' })
-    end
-    if may_setup() then
-      ui.text(cx, y + 54, KEYS.setup .. ' sets one up for the zone', { align = 'center' })
-    end
-    return
-  end
+  -- With no course the panel isn't drawn: entering the arena said so.
+  if not course then return end
   if fits == false then
     ui.text(cx, y + 24, 'This course is for', { color = 'red', align = 'center' })
     ui.text(cx, y + 40, 'another map', { color = 'red', align = 'center' })
