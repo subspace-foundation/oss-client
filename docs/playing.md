@@ -233,7 +233,9 @@ An arena can keep your own styles off: there it stops, and it starts again where
 allowed. Your pick is kept for each zone by the pack's file name. A pack of yours that
 replaces the game's standard images (its stock sheets: ships, bombs and the like) shows them
 only on your screen, and only where your packs run: offline, or in a zone that allows all
-personal packs (a zone that allows HUD styles only doesn't run it). Its images come ahead of the zone's packs and the zone's own graphics;
+personal packs (a zone that allows HUD styles only runs it only if it is your HUD style). Of a
+HUD style's stock sheets, only those that draw the HUD are used, as the style's own, ahead of
+every other pack. Otherwise your pack's images come ahead of the zone's packs and the zone's own graphics;
 nobody else sees them. A pack of yours with lighting lights the game for you in the same
 way, ahead of the zone's packs. A cosmetic pack of yours with banners offers them to the banner
 editor's From pack (B), running or not and in any zone: the one you save becomes your own

@@ -311,7 +311,7 @@ impl Sandbox {
             Some((key, name)) => match self.pack_list.style_row(key) {
                 Some(row) if row.entry.is_some() && self.pack_list.personal_styles_barred() => {
                     format!(
-                        "HUD style: {name}, kept off: this arena doesn't allow your own styles."
+                        "HUD style: {name}, kept off for now: it waits for an arena that allows your own styles."
                     )
                 }
                 Some(row) if row.state != State::On => format!(
@@ -325,8 +325,10 @@ impl Sandbox {
         self.message(text, color::YELLOW);
     }
 
-    /// The name of the HUD style picked here, for the HUD menu; one of the
-    /// player's own is marked as theirs.
+    /// The name of the HUD style picked here, for tests; one of the
+    /// player's own is marked as theirs (the menu draws it with
+    /// `hud_panel::style_label`).
+    #[cfg(all(test, feature = "scripts"))]
     pub(super) fn hud_style_name(&self) -> Option<String> {
         let row = self.pack_list.picked_row()?;
         Some(match row.entry {
@@ -335,11 +337,27 @@ impl Sandbox {
         })
     }
 
+    /// How long, in seconds, the player's own HUD style waits after a new
+    /// arena's `PlayerId` for that arena's `HUD_POLICY`.
+    pub(super) const PERSONAL_STYLE_WAIT_S: f32 = 3.0;
+
     /// Follows the arena's `HUD_POLICY` on the player's own HUD styles, each
     /// frame: a picked personal style stops in an arena that disallows
     /// them, and starts again where they are allowed or the arena sent no
     /// policy (and offline). A zone pack's style is left alone.
     pub(super) fn follow_personal_style_policy(&mut self) {
+        // Online, only an arena has a policy: before the first, nothing
+        // changes. A new arena's `PlayerId` drops the last one's, and its own
+        // may come later: until it does, the player is in the arena, or
+        // [`Self::PERSONAL_STYLE_WAIT_S`] pass, nothing changes either.
+        if let Some(net) = &self.net {
+            let waiting = net.session.hud_policy().is_none()
+                && self.arena_change
+                && self.personal_style_wait.is_some_and(|t| self.clock < t);
+            if net.session.pid().is_none() || waiting {
+                return;
+            }
+        }
         let allowed = self
             .net
             .as_ref()
@@ -2476,7 +2494,7 @@ mod tests {
     #[cfg(feature = "scripts")]
     mod hud_policy {
         use oss_proto::ext::{self, Capabilities, CapsAck, Frame, HudPolicy, Message, Via};
-        use oss_proto::s2c::{LoginResponse, PlayerId};
+        use oss_proto::s2c::{EnteringArena, LoginResponse, PlayerId};
         use oss_proto::{C2SPacket, Packet};
         use oss_session::SessionEvent;
 
@@ -2647,8 +2665,8 @@ mod tests {
         fn a_personal_style_follows_the_arenas_policy() {
             use crate::game::input::InputState;
             let examples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
-            let dir =
-                std::env::temp_dir().join(format!("oss-personal-style-{}", std::process::id()));
+            let dir = std::env::temp_dir()
+                .join(format!("oss-personal-style-policy-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::copy(examples.join("compact-hud.zip"), dir.join("mine.zip")).unwrap();
@@ -2685,36 +2703,56 @@ mod tests {
                 false,
             );
             assert_eq!(s.pack_list.style_pick(), Some("personal:mine.zip"));
-            assert!(
-                s.pack_host.runs_as_style(id),
-                "granted: it runs as the style"
-            );
-            assert_eq!(s.hud_style_name().as_deref(), Some("Compact HUD (yours)"));
+            assert!(!s.pack_host.is_running(id), "not in an arena yet");
 
             let mut input = InputState::default();
-            zone.send(&PlayerId {
-                pid: 3,
-                arena: None,
-            });
-            zone.policy(0x03bf, false);
-            pump(&mut s, &mut zone, &mut now, 500);
-            events(&mut s);
-            s.update(&mut input);
-            assert!(!s.pack_host.is_running(id), "this arena keeps it off");
-            assert!(
+            let warned = |s: &Sandbox| {
                 s.chat
                     .lines(2000, 100)
                     .iter()
-                    .any(|l| l.text.contains("doesn't allow your own HUD style"))
-            );
-
-            zone.send(&PlayerId {
-                pid: 3,
-                arena: None,
-            });
-            pump(&mut s, &mut zone, &mut now, 500);
-            events(&mut s);
-            s.update(&mut input);
+                    .filter(|l| l.text.contains("doesn't allow your own HUD style"))
+                    .count()
+            };
+            let mut arena =
+                |s: &mut Sandbox, zone: &mut Zone, now: &mut u64, policy: Option<bool>| {
+                    zone.send(&PlayerId {
+                        pid: 3,
+                        arena: None,
+                    });
+                    pump(s, zone, now, 200);
+                    events(s);
+                    s.update(&mut input);
+                    let between = s.pack_host.is_running(id);
+                    if let Some(allowed) = policy {
+                        zone.policy(0x03bf, allowed);
+                    }
+                    zone.send(&EnteringArena {});
+                    pump(s, zone, now, 300);
+                    events(s);
+                    if policy.is_none() {
+                        // A move the zone made keeps the game playing (no
+                        // new map): the wait for a policy ends on its own.
+                        s.clock += Sandbox::PERSONAL_STYLE_WAIT_S;
+                    }
+                    s.update(&mut input);
+                    between
+                };
+            // In an arena that sends no policy: it runs, as the style.
+            arena(&mut s, &mut zone, &mut now, None);
+            assert!(s.pack_host.runs_as_style(id), "in the arena: it runs");
+            assert_eq!(s.hud_style_name().as_deref(), Some("Compact HUD (yours)"));
+            // An arena that disallows personal styles stops it, once.
+            arena(&mut s, &mut zone, &mut now, Some(false));
+            assert!(!s.pack_host.is_running(id), "this arena keeps it off");
+            assert_eq!(warned(&s), 1);
+            // On to another that disallows them: no restart in between, and
+            // no second warning.
+            let between = arena(&mut s, &mut zone, &mut now, Some(false));
+            assert!(!between, "not started before the arena's policy");
+            assert!(!s.pack_host.is_running(id));
+            assert_eq!(warned(&s), 1);
+            // The next arena sends no policy: it starts again.
+            arena(&mut s, &mut zone, &mut now, None);
             assert!(s.pack_host.runs_as_style(id), "no policy here: it runs");
             let _ = std::fs::remove_dir_all(&dir);
         }
