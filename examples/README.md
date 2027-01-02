@@ -413,9 +413,11 @@ nothing is copied. They need a client that supports API 2.
   - **Needs:** a zone running a player card module that speaks the page. It draws no
     images and plays no sounds. `oss-pack new player-card <folder>` starts a pack from it.
 
-All twenty-six are GPL-2.0-or-later, like the rest of this repository. All but Big Ship, Skins, Hill,
-Name Effects, Escort HUD, Orbital Exchange, Matchmaking, NPC HUD and Player Card need nothing from a zone but to be offered (Zone Commands shows an empty list without command
-discovery). `scripts/playtest.sh` offers seven of them to its local zone as optional packs:
+All twenty-six are GPL-2.0-or-later, like the rest of this repository. All but Voice Menu, Big Ship,
+Skins, Hill, Name Effects, CTF HUD, Hold Base HUD, Escort HUD, Orbital Exchange, Matchmaking,
+NPC HUD and Player Card need nothing from a zone but to be offered (Zone Commands shows an
+empty list without command discovery). `scripts/playtest.sh` offers seven packs to its local
+zone as optional packs:
 Voice Menu, Arena Clock, Chimes, Kill Streak, Zone Commands, Lighting and Time Trial. The
 Packs menu (Esc, then P) can turn each one off. To try another in the same zone, pass it
 to the client after `--`, for example `scripts/playtest.sh -- --pack examples/compact-hud`.
