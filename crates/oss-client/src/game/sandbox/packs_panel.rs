@@ -2742,9 +2742,6 @@ mod tests {
                     pump(s, zone, now, 200);
                     events(s);
                     s.update(&mut input);
-                    if s.net.as_ref().unwrap().session.state() != oss_session::State::Playing {
-                        assert_eq!(s.personal_style_wait, None, "no wait carried over");
-                    }
                     let mut early = s.pack_host.is_running(id);
                     zone.send(&EnteringArena {});
                     pump(s, zone, now, 300);
@@ -2764,8 +2761,6 @@ mod tests {
                 };
             // The first arena disallows personal styles: it never starts, and
             // the player is told.
-            // A wait left from before: cleared until the player is in it.
-            s.personal_style_wait = Some(0.0);
             let early = arena(&mut s, &mut zone, &mut now, Some(false));
             assert!(!early, "not started before the first arena's policy");
             assert!(!s.pack_host.is_running(id), "the first arena keeps it off");
@@ -2831,6 +2826,98 @@ mod tests {
             events(&mut s);
             assert!(!s.pack_host.is_running(id), "granted, not picked");
             (s, zone, now, dir)
+        }
+
+        /// #701 review: a wait started in an arena the zone moved the player
+        /// to (the session still playing) doesn't carry over a map change.
+        /// While the new map comes, the player isn't in the arena, and the
+        /// wait starts again once they are, so a style the last arena kept
+        /// off doesn't start before this arena's policy however long the map
+        /// took.
+        #[test]
+        fn a_wait_doesnt_carry_over_a_map_change() {
+            use crate::game::input::InputState;
+            use oss_proto::FixedStr;
+            use oss_proto::s2c::MapFilename;
+            let (mut s, mut zone, mut now, dir) = personal_style_zone("map-change", true);
+            let id = "foundation.compact-hud";
+            assert!(
+                s.pack_list
+                    .pick_style(Some("personal:mine.zip".into()))
+                    .is_empty()
+            );
+            let mut input = InputState::default();
+            let mut step = |s: &mut Sandbox, zone: &mut Zone, now: &mut u64| {
+                pump(s, zone, now, 200);
+                events(s);
+                s.update(&mut input);
+            };
+            let playing = |s: &Sandbox| {
+                s.net.as_ref().unwrap().session.state() == oss_session::State::Playing
+            };
+            // The first arena keeps it off.
+            zone.send(&PlayerId {
+                pid: 3,
+                arena: None,
+            });
+            zone.send(&EnteringArena {});
+            step(&mut s, &mut zone, &mut now);
+            zone.policy(0x03bf, false);
+            step(&mut s, &mut zone, &mut now);
+            assert!(playing(&s));
+            assert!(!s.pack_host.is_running(id), "the first arena keeps it off");
+
+            // The zone moves the player: still playing, so the wait starts.
+            zone.send(&PlayerId {
+                pid: 3,
+                arena: None,
+            });
+            step(&mut s, &mut zone, &mut now);
+            assert!(playing(&s), "a move the zone made");
+            assert!(s.personal_style_wait.is_some(), "waiting for the policy");
+            // A new map takes the session out of playing, for longer than the
+            // wait.
+            zone.send(&MapFilename::Single {
+                name: FixedStr::new(b"arena.lvl"),
+                checksum: oss_proto::checksum::crc32(&[]),
+            });
+            step(&mut s, &mut zone, &mut now);
+            assert!(!playing(&s), "waiting for the map");
+            s.clock += 2.0 * Sandbox::PERSONAL_STYLE_WAIT_S;
+            s.update(&mut InputState::default());
+            assert!(!s.pack_host.is_running(id));
+            // The map is in: the player is in the arena, and the style waits
+            // for its policy afresh.
+            assert!(s.net.as_mut().unwrap().session.use_cached_map(&[]));
+            zone.send(&EnteringArena {});
+            step(&mut s, &mut zone, &mut now);
+            assert!(playing(&s), "in the arena");
+            assert!(
+                !s.pack_host.is_running(id),
+                "not started before this arena's policy"
+            );
+            zone.policy(0x03bf, false);
+            step(&mut s, &mut zone, &mut now);
+            assert!(!s.pack_host.is_running(id), "this arena keeps it off too");
+            assert!(s.personal_style_warned);
+
+            // A new zone (its grant): picks are per zone, so a kept-off pick
+            // there is told afresh.
+            s.session_events(
+                vec![oss_session::SessionEvent::ExtGranted {
+                    grant: oss_proto::ext::Grant {
+                        ext_protocol: 1,
+                        caps: Capabilities::default(),
+                        max_frame: 1200,
+                    },
+                    packs: Vec::new(),
+                }],
+                0,
+                0,
+                &mut Vec::new(),
+            );
+            assert!(!s.personal_style_warned, "told afresh in a new zone");
+            let _ = std::fs::remove_dir_all(&dir);
         }
 
         /// #701: a zone that grants personal packs but not `hud_layout`

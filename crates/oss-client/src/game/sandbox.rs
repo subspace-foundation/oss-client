@@ -3095,6 +3095,8 @@ impl Sandbox {
                     let zone = self.zone_address().map(String::from);
                     self.hud_policy_zone = zone.clone().filter(|_| grant.caps.hud_layout);
                     self.personal_style_wait = None;
+                    // Picks are kept per zone: a new one's is told afresh.
+                    self.personal_style_warned = false;
                     let styles = self.pack_list.new_zone(zone.as_deref());
                     self.apply_switches(styles);
                     self.pack_list.listed(&packs);
