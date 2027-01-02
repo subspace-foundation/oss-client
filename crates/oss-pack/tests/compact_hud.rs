@@ -91,7 +91,7 @@ fn its_energy_bar_frame_replaces_the_stock_one() {
         decl: &pack.manifest.stock_sheets,
         images: &images,
     };
-    let chosen = stock_sheets::resolve(&BTreeSet::new(), &[], &[], Some(&style), |_, _| false);
+    let chosen = stock_sheets::resolve(&BTreeSet::new(), &[], &[], Some(&style), |_, _, _| false);
     assert!(chosen.ignored.is_empty(), "{:?}", chosen.ignored);
     assert_eq!(
         chosen.sheets.keys().collect::<Vec<_>>(),

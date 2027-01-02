@@ -332,9 +332,10 @@ pub struct Sandbox {
     /// it comes from, its id (a personal pack's entry name) and its content
     /// hash.
     sheets_wanted: Vec<(oss_session::stock_sheets::Origin, String, [u8; 32])>,
-    /// The ignored stock sheet entries already named to the player: pack,
-    /// content hash, sheet and code. Each is named once.
-    sheets_reported: std::collections::HashSet<(String, [u8; 32], Option<String>, &'static str)>,
+    /// The ignored stock sheet entries already named to the player: where
+    /// the pack comes from, its id (a personal pack's entry name), its
+    /// content hash, the sheet and the code. Each is named once.
+    sheets_reported: std::collections::HashSet<SheetReported>,
     /// The world's view in game pixels as last drawn, after the view cap: what
     /// the radar's view box outlines.
     pub(super) world_view: (f32, f32),
@@ -3317,24 +3318,30 @@ impl Sandbox {
     /// one each, up to [`MAX_SHEET_NOTICES`], then one that counts the rest.
     /// Every new one is logged.
     fn sheet_notices(&mut self, ignored: &[oss_session::stock_sheets::Ignored]) -> Vec<String> {
+        use oss_session::stock_sheets::Origin;
         let mut fresh = Vec::new();
         for i in ignored {
-            // A personal pack is named by its entry name.
-            let hash = self
-                .packs
-                .iter()
-                .find(|p| p.manifest.pack_id == i.source)
-                .or_else(|| {
-                    self.personal_packs
-                        .iter()
-                        .find(|(name, _)| *name == i.source)
-                        .map(|(_, p)| p)
-                })
-                .map_or([0; 32], |p| p.content_hash);
-            if self
-                .sheets_reported
-                .insert((i.source.clone(), hash, i.sheet.clone(), i.code))
-            {
+            // A personal pack is named by its entry name, which may also be
+            // a zone pack's id: the origin says which list it is in.
+            let pack = match i.from {
+                Origin::Personal => self
+                    .personal_packs
+                    .iter()
+                    .find(|(name, _)| *name == i.source)
+                    .map(|(_, p)| p),
+                Origin::ZonePack | Origin::Style => {
+                    self.packs.iter().find(|p| p.manifest.pack_id == i.source)
+                }
+                Origin::ZoneFiles => None,
+            };
+            let hash = pack.map_or([0; 32], |p| p.content_hash);
+            if self.sheets_reported.insert((
+                i.from,
+                i.source.clone(),
+                hash,
+                i.sheet.clone(),
+                i.code,
+            )) {
                 log::warn!("pack {}: {} ({})", i.source, i.message, i.code);
                 fresh.push(i);
             }
@@ -5047,6 +5054,17 @@ fn draw_link_prompt(c: &Canvas, r: &mut Renderer, url: &str) {
 /// rest are counted in one more line, and the log has them all.
 const MAX_SHEET_NOTICES: usize = 4;
 
+/// An ignored stock sheet entry named to the player: where its pack comes
+/// from, the pack's id (a personal pack's entry name), its content hash, the
+/// sheet and the code.
+type SheetReported = (
+    oss_session::stock_sheets::Origin,
+    String,
+    [u8; 32],
+    Option<String>,
+    &'static str,
+);
+
 /// Longest chat line about an ignored entry, in characters: a key or path in
 /// a pack's manifest can be any length.
 const MAX_SHEET_NOTICE_CHARS: usize = 120;
@@ -6255,6 +6273,44 @@ mod tests {
         );
     }
 
+    /// #682: a personal pack whose entry name is a zone pack's id keeps its
+    /// notices apart from the zone pack's. Both breaking the same sheet give
+    /// a notice each, even with the same content, and an edited personal
+    /// pack that still breaks it is named again, by its own content hash,
+    /// while the zone pack isn't.
+    #[test]
+    fn a_personal_entry_named_like_a_zone_pack_keeps_its_own_notices() {
+        use oss_session::stock_sheets::{Ignored, Origin};
+        let examples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+        let mut s = super::Sandbox::for_test();
+        s.load_local_pack(&examples.join("name-fx"));
+        let zone = s
+            .packs
+            .iter()
+            .find(|p| p.manifest.pack_id == "foundation.name-fx")
+            .expect("the example loads")
+            .clone();
+        s.personal_packs
+            .push(("foundation.name-fx".to_string(), zone.clone()));
+        let broken = |from| Ignored {
+            from,
+            source: "foundation.name-fx".into(),
+            sheet: Some("bombs".into()),
+            code: "sheet_size",
+            message: "stock_sheets.bombs must be a 160×208 image.".into(),
+        };
+        let both = [broken(Origin::ZonePack), broken(Origin::Personal)];
+        assert_eq!(s.sheet_notices(&both).len(), 2, "one for each pack");
+        assert_ne!(zone.content_hash, [8; 32]);
+        assert!(s.sheet_notices(&both).is_empty(), "each named once");
+        s.personal_packs[0].1.content_hash = [8; 32];
+        assert_eq!(
+            s.sheet_notices(&both).len(),
+            1,
+            "the edited personal pack only"
+        );
+    }
+
     /// A manifest full of broken entries names a few in chat and counts the
     /// rest, and a long key is cut short.
     #[test]
@@ -6264,6 +6320,7 @@ mod tests {
         let long = "k".repeat(300);
         let ignored: Vec<Ignored> = (0..10)
             .map(|n| Ignored {
+                from: oss_session::stock_sheets::Origin::ZonePack,
                 source: "zone.junk".into(),
                 sheet: Some(format!("{long}{n}")),
                 code: "sheet_unknown",
@@ -6292,6 +6349,7 @@ mod tests {
         use oss_session::stock_sheets::Ignored;
         let mut s = super::Sandbox::for_test();
         let ignored = [Ignored {
+            from: oss_session::stock_sheets::Origin::ZonePack,
             source: "zone.odd".into(),
             sheet: Some("a\nb\u{1b}[31mc\u{202e}d\u{200b}e\u{2028}f".into()),
             code: "sheet_unknown",
@@ -6305,6 +6363,7 @@ mod tests {
         );
 
         let long = Ignored {
+            from: oss_session::stock_sheets::Origin::ZonePack,
             source: "zone.odd".into(),
             sheet: None,
             code: "sheet_unknown",
