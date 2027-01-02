@@ -632,15 +632,29 @@ local function close_editor()
 end
 
 -- Entering an arena with no course says so once, with the key that lays
--- one: the pack draws nothing else there. The banner shown, so that a course
--- arriving just after can take it down.
+-- one: the pack draws nothing else there. The banner shown is kept, so that
+-- settings arriving just after can take it down (a course came) or add
+-- Setup's key to it (the zone lets this player set courses up).
 local no_course_text = nil
-local function say_no_course()
-  no_course_text = nil
-  if course then return end
+
+local function no_course_line()
   local text = KEYS.edit and ('No course here: ' .. KEYS.edit .. ' lays one')
     or 'No course here, and no key is free for the editor'
   if may_setup() then text = text .. ', ' .. KEYS.setup .. ' sets one for the zone' end
+  return text
+end
+
+-- Whether the no-course banner is still on screen.
+local function no_course_showing()
+  return no_course_text ~= nil and banner == no_course_text and banner_left > 0
+end
+
+local function say_no_course()
+  -- One still showing from the arena before goes first.
+  if no_course_showing() then banner_left = 0 end
+  no_course_text = nil
+  if course then return end
+  local text = no_course_line()
   show(text, 'yellow', 5)
   no_course_text = text
 end
@@ -678,9 +692,17 @@ function on_settings()
   else
     load_course()
   end
-  -- A course that came after the arena entry: the banner saying there is
-  -- none goes.
-  if course and no_course_text and banner == no_course_text then banner_left = 0 end
+  -- Settings that came after the arena entry: with a course now, the banner
+  -- saying there is none goes; with none still, it says what the player may
+  -- do now, for the time it had left. One that has gone is not shown again.
+  if no_course_showing() then
+    if course then
+      banner_left = 0
+    else
+      banner = no_course_line()
+      no_course_text = banner
+    end
+  end
   report_zone_courses()
 end
 

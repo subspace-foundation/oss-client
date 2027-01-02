@@ -6367,6 +6367,124 @@ end";
         );
     }
 
+    /// Zone staff with no course in the arena are told Setup's key too,
+    /// whether the zone's settings came before the arena entry or just after
+    /// it (the banner then changes for the time it had left, and goes when
+    /// that is up); a player who may not set courses up is not. A banner
+    /// still showing when the player enters the next arena goes.
+    #[test]
+    fn time_trial_tells_staff_setups_key_with_no_course() {
+        let zone = |staff: bool| oss_sandbox::client::PackSettings {
+            revision: 1,
+            entries: Default::default(),
+            can_configure: staff,
+        };
+        let free = default_reserved();
+        let banner = |packs: &mut Packs| -> Vec<String> {
+            last_hud_text(packs)
+                .into_iter()
+                .filter(|t| t.starts_with("No course here"))
+                .collect()
+        };
+        let staff = "No course here: F8 lays one, F9 sets one for the zone";
+
+        // Settings before the entry.
+        let mut packs = on_test_clock();
+        packs.start(&load_example("time-trial"), 4, free.clone());
+        packs.settings(Some(4), Some(zone(true)));
+        packs.arena(Some("nowhere"));
+        fly(
+            &mut packs,
+            &mut None,
+            0.2,
+            at(2000.0, 2000.0),
+            "nowhere",
+            &free,
+        );
+        assert_eq!(banner(&mut packs), [staff]);
+
+        // Just after it: the banner gains Setup's key, and still goes five
+        // seconds after the entry.
+        let mut packs = on_test_clock();
+        packs.start(&load_example("time-trial"), 4, free.clone());
+        packs.arena(Some("nowhere"));
+        fly(
+            &mut packs,
+            &mut None,
+            0.2,
+            at(2000.0, 2000.0),
+            "nowhere",
+            &free,
+        );
+        assert_eq!(banner(&mut packs), ["No course here: F8 lays one"]);
+        packs.settings(Some(4), Some(zone(true)));
+        fly(
+            &mut packs,
+            &mut None,
+            0.2,
+            at(2000.0, 2000.0),
+            "nowhere",
+            &free,
+        );
+        assert_eq!(banner(&mut packs), [staff]);
+        fly(
+            &mut packs,
+            &mut None,
+            4.8,
+            at(2000.0, 2000.0),
+            "nowhere",
+            &free,
+        );
+        assert!(banner(&mut packs).is_empty(), "five seconds are up");
+        // Settings once it has gone (a new revision, so the pack hears
+        // them) show nothing again.
+        let mut again = zone(true);
+        again.revision = 2;
+        packs.settings(Some(4), Some(again));
+        fly(
+            &mut packs,
+            &mut None,
+            0.2,
+            at(2000.0, 2000.0),
+            "nowhere",
+            &free,
+        );
+        assert!(banner(&mut packs).is_empty(), "not shown again");
+
+        // Not staff: no Setup key.
+        let mut packs = on_test_clock();
+        packs.start(&load_example("time-trial"), 4, free.clone());
+        packs.arena(Some("nowhere"));
+        fly(
+            &mut packs,
+            &mut None,
+            0.2,
+            at(2000.0, 2000.0),
+            "nowhere",
+            &free,
+        );
+        packs.settings(Some(4), Some(zone(false)));
+        fly(
+            &mut packs,
+            &mut None,
+            0.2,
+            at(2000.0, 2000.0),
+            "nowhere",
+            &free,
+        );
+        assert_eq!(banner(&mut packs), ["No course here: F8 lays one"]);
+
+        // The next arena, which has a course, takes a banner still showing
+        // down.
+        packs.arena(Some("scf"));
+        fly(&mut packs, &mut None, 0.2, at(2000.0, 2000.0), "scf", &free);
+        assert!(
+            banner(&mut packs).is_empty(),
+            "{:?}",
+            last_hud_text(&mut packs)
+        );
+    }
+
     /// Setup never takes the editor's key: for zone staff the editor has F8
     /// and Setup the next free, F9. Setup closed by the zone gives the
     /// letters back.
