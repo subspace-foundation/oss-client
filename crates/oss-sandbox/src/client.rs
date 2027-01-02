@@ -963,6 +963,7 @@ struct Inner {
 /// a window the pack asks somewhere new keeps the player's drop: a pack
 /// anchored to an edge asks anew in the call that sees the new size, and
 /// one that lays out from the last call's size in the call after.
+#[cfg_attr(not(feature = "lua"), allow(dead_code))]
 const RESIZE_GRACE: u8 = 2;
 
 /// A window's place: where the pack drew it, and where it is.
