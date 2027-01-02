@@ -469,6 +469,11 @@ enum Looked {
     Slot(String),
 }
 
+/// The most reads an `on_draw_hud` call records: every `ui.ref` point, every
+/// classic slot and a full set of the pack's own panels.
+#[cfg(feature = "lua")]
+const MAX_LOOKED: usize = 12 + crate::hud_slots::Slot::ALL.len() + crate::hud_slots::MAX_PANELS;
+
 /// What a [`Looked`] gave: a point's `x, y` and half-width, or a slot's
 /// `x, y, w, h`; `None` for a slot that was `nil`.
 type LookedAt = Option<[f64; 4]>;
@@ -741,7 +746,9 @@ pub struct ClientState {
     /// ([`widgets::Places`]). A drop changes them; the host takes them with
     /// [`ClientApi::take_window_places`] to store.
     pub windows: widgets::Places,
-    /// The chat line is open: `focus = true` gives no field focus.
+    /// The chat line is open, with text on it: `focus = true` gives no
+    /// field focus, and `oss.capture_keys` returns false to a pack that
+    /// doesn't hold the capture already.
     pub chat_open: bool,
     /// Another pack's text field has focus: `oss.capture_keys` returns
     /// false.
@@ -2706,8 +2713,15 @@ impl Api for ClientApi {
                         "oss.capture_keys: only while the pack handles the player's own key or click",
                     ));
                 }
-                // A text field, or another pack's capture, has the keys.
-                if i.focus.is_some() || i.state.focus_elsewhere || i.state.capture_elsewhere {
+                // A text field, or another pack's capture, has the keys; or
+                // the player is writing a message, whose letters these are.
+                // A pack already holding the capture keeps it: calling again
+                // returns true.
+                if i.focus.is_some()
+                    || i.state.focus_elsewhere
+                    || i.state.capture_elsewhere
+                    || (i.state.chat_open && !i.capture)
+                {
                     return Ok(false);
                 }
                 // Taken, widened or narrowed: each says which kind it is now.
@@ -2817,6 +2831,9 @@ impl Api for ClientApi {
         i.focus = None;
         i.shown.clear();
         i.grant = false;
+        // A reload is no move of the HUD: the new version's first call
+        // compares nothing.
+        i.looked.clear();
     }
 
     /// A pack that starts or reloads inside an arena is told it entered.
@@ -3135,13 +3152,22 @@ fn context_maker(
                 };
                 // Only a name that can resolve is kept: a classic slot, or
                 // one the board gives this pack (its own panels, which
-                // `MAX_PANELS` bounds). Any other string is not.
+                // `MAX_PANELS` bounds at any one time). Any other string is
+                // not. A pack adding and releasing panels within one call
+                // could still name more, so the record stops at
+                // `MAX_LOOKED`: past it, a read is not compared.
                 let known = view.is_some() || crate::hud_slots::Slot::from_name(&name).is_some();
-                if let Some(d) = inner.borrow_mut().drawing.as_mut().filter(|_| known) {
+                let mut i = inner.borrow_mut();
+                let room = |d: &Drawing, what: &Looked| {
+                    d.looked.len() < MAX_LOOKED || d.looked.contains_key(what)
+                };
+                let what = Looked::Slot(name.to_string());
+                if let Some(d) = i.drawing.as_mut().filter(|d| known && room(d, &what)) {
                     let r = view.as_ref().map(|v| v.rect);
                     let at = r.map(|r| [r.x, r.y, r.w, r.h].map(f64::from));
-                    d.looked.insert(Looked::Slot(name), at);
+                    d.looked.insert(what, at);
                 }
+                drop(i);
                 let Some(v) = view else {
                     return Ok(LuaValue::Nil);
                 };
@@ -4709,5 +4735,52 @@ end";
         );
         assert_eq!(inner.looked[&Looked::Ref(6)].map(|v| v[2]), Some(120.0));
         assert_eq!(inner.looked[&Looked::Ref(8)].map(|v| v[2]), Some(0.0));
+    }
+
+    /// A pack adding, reading and releasing panels within one call names
+    /// more than `MAX_PANELS` of its own slots: the record stops at
+    /// `MAX_LOOKED`, and a read it already holds is still updated.
+    #[test]
+    fn panels_come_and_go_within_a_call_and_the_record_stays_bounded() {
+        const SOURCE: &str = "function on_draw_hud(ui)
+  oss.hud_panel('keep', { w = 10, h = 10, place = { anchor = 'br' } })
+  ui.slot('test.looked:keep')
+  for i = 1, 200 do
+    local name = 'p' .. i
+    assert(oss.hud_panel(name, { w = 10, h = 10, place = { anchor = 'tl' } }))
+    assert(ui.slot('test.looked:' .. name))
+    oss.hud_release(name)
+  end
+  oss.hud_panel('keep', { w = 20, h = 10, place = { anchor = 'br' } })
+  ui.slot('test.looked:keep')
+end";
+        let api = ClientApi::new(ClientState {
+            api_version: 2,
+            ..ClientState::default()
+        });
+        let board = Board::default();
+        // A screen for the panels to be laid out on.
+        let classic = crate::hud_slots::Classic {
+            screen: (1024, 768),
+            rects: [crate::hud_slots::Rect::default(); 10],
+            radar_text: (0, 0),
+            chat_line: 16,
+        };
+        board.set_view(classic, &crate::hud_slots::State::default());
+        api.join_hud(&board, "test.looked", 1, Rank::Pack);
+        let files = BTreeMap::from([("scripts/main.lua".to_string(), SOURCE.as_bytes().to_vec())]);
+        let limits = Limits {
+            wall_per_second: None,
+            call_time: None,
+            ..Limits::default()
+        };
+        let (mut script, load) = Script::load(api, SOURCE.as_bytes(), files, limits, 0);
+        assert!(load.result.is_ok(), "{load:?}");
+        let o = script.draw(Layer::Hud, Screen::new(1024.0, 768.0, 1.0), 10);
+        assert!(o.result.is_ok(), "{o:?}");
+        let inner = script.api().0.borrow();
+        assert_eq!(inner.looked.len(), super::MAX_LOOKED);
+        let keep = inner.looked[&Looked::Slot("test.looked:keep".into())];
+        assert_eq!(keep.map(|v| v[2]), Some(20.0), "the last read");
     }
 }

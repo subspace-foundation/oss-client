@@ -309,8 +309,10 @@ $([ -n "$classic" ] && echo "Classic run: the client offers no extensions, so it
   Lighting     no key: shots, mines, explosions, thrust, portals and ships
                light the walls and map objects round them.
   Time Trial   a race against the clock through gates drawn in the arena:
-               fly through START, then each gate in order. In an arena
-               with no course it shows nothing.
+               fly through START, then each gate in order to the finish.
+               F8 (or F9, F10) opens its course editor: A adds a gate
+               where you are, D takes one off, S twice saves; two gates
+               or more.
   Packs menu   Esc, then P: every pack, what it is doing, and a switch to
                turn each one off (all seven are optional here) or mute it.
   Net graph    F12 three times: ping, jitter, loss, traffic, and the

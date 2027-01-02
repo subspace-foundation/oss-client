@@ -5,9 +5,9 @@
 #
 #   1. A racer without staff rights is in the arena; it gets the zone's
 #      (empty) settings and may not configure them.
-#   2. A staff login enters, opens Setup (PgUp), lays two gates (Insert) and
-#      saves (End): the zone accepts the change, writes it to disk, and the
-#      racer's Time Trial gets the new course at once.
+#   2. A staff login enters, opens Setup (F9: the course editor has F8), lays
+#      two gates (A) and saves (S twice): the zone accepts the change, writes
+#      it to disk, and the racer's Time Trial gets the new course at once.
 #   3. A player entering afterwards gets the course on entry.
 #   4. After a restart the zone still has it.
 #
@@ -99,7 +99,7 @@ run_bot racer Trial-Racer --new-user --pack-cache "$work/cache-racer" --duration
 sleep 2
 run_bot keeper keeper --password x --pack-cache "$work/cache-keeper" \
 	--ship 1 --manoeuvre stationary \
-	--key 3:PgUp --key 3.5:Insert --key 4:Insert --key 4.5:End --duration 9
+	--key 3:F9 --key 3.5:A --key 4:A --key 4.5:S --key 5:S --duration 9
 wait_bots
 expect racer "pack foundation.time-trial $version ready"
 expect racer "pack settings for pack_idx [0-9]*: revision 0, 0 key(s)$"

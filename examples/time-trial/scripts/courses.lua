@@ -1,5 +1,5 @@
 -- The courses this pack knows, by arena name. A zone adds its own: fly the
--- course with the editor (Home, then Insert at each gate, End to save) and
+-- course with the editor (its key, then A at each gate, S twice to save) and
 -- the client's script log prints the line to paste here.
 --
 -- Each gate is { x, y, r }: its centre and radius in world pixels (16 to a
