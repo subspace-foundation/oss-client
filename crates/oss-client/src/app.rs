@@ -1090,22 +1090,38 @@ impl ApplicationHandler<AppEvent> for App {
                 if let Some(run) = self.running.as_mut() {
                     run.renderer.resize(size.width, size.height);
                     // With no scale chosen, the right one depends on the
-                    // window's size (and on the display, which a move to
-                    // another one changes before this arrives). A zoom the
-                    // player made in game (the game's scale no longer the
-                    // last one worked out) is theirs, and kept.
-                    if self.options.scale.is_none() {
-                        let wanted =
-                            wanted_scale(None, run.window.scale_factor(), run.renderer.size());
-                        if wanted != run.scale {
-                            if let Screen::Game(game) = &mut run.screen
-                                && game.scale == run.scale
-                            {
-                                game.scale = wanted;
-                            }
-                            run.scale = wanted;
-                        }
-                    }
+                    // window's size.
+                    let factor = run.window.scale_factor();
+                    let game = match &mut run.screen {
+                        Screen::Game(game) => Some(&mut game.scale),
+                        _ => None,
+                    };
+                    refit_scale(
+                        self.options.scale,
+                        factor,
+                        run.renderer.size(),
+                        &mut run.scale,
+                        game,
+                    );
+                }
+            }
+            // And on the display's: a move to another one, or a change of its
+            // scaling, which some platforms report with no `Resized` when the
+            // window keeps its size in pixels (a maximised window on Windows,
+            // a canvas on the web).
+            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                if let Some(run) = self.running.as_mut() {
+                    let game = match &mut run.screen {
+                        Screen::Game(game) => Some(&mut game.scale),
+                        _ => None,
+                    };
+                    refit_scale(
+                        self.options.scale,
+                        scale_factor,
+                        run.renderer.size(),
+                        &mut run.scale,
+                        game,
+                    );
                 }
             }
             WindowEvent::Focused(false) => self.input.clear(),
@@ -2347,9 +2363,35 @@ fn wanted_scale(chosen: Option<u32>, display_factor: f64, size: (u32, u32)) -> u
     s
 }
 
+/// Works the automatic scale out again for a window now `size` pixels on a
+/// display of `display_factor`, where no scale is `chosen`: `scale` is the
+/// one last worked out, and `game` the game's, if one is running. The game
+/// follows the new scale unless the player has zoomed it (with Ctrl +/-) away
+/// from the last one, in which case the zoom is theirs and kept. A chosen
+/// scale changes nothing here.
+fn refit_scale(
+    chosen: Option<u32>,
+    display_factor: f64,
+    size: (u32, u32),
+    scale: &mut u32,
+    game: Option<&mut u32>,
+) {
+    if chosen.is_some() {
+        return;
+    }
+    let wanted = wanted_scale(None, display_factor, size);
+    if wanted == *scale {
+        return;
+    }
+    if let Some(g) = game.filter(|g| **g == *scale) {
+        *g = wanted;
+    }
+    *scale = wanted;
+}
+
 /// The smallest HUD, in units, that the automatic scale leaves: Continuum's
-/// smallest mode, which the client's HUD and the windows packs draw in HUD
-/// units are laid out for. On a display with a scale factor of 2, an
+/// smallest mode, for which the client's HUD and the windows that packs draw
+/// are laid out. On a display with a scale factor of 2, an
 /// 800x600 window would otherwise give the HUD only 400x300 (oss-client#707).
 const MIN_HUD: (u32, u32) = (640, 480);
 
@@ -2899,6 +2941,31 @@ scale = 3
             "a browser before its first resize"
         );
         assert_eq!(wanted_scale(Some(2), 1.0, (800, 600)), 2, "chosen, so kept");
+    }
+
+    /// oss-client#707 review: a resize or a change of display works the
+    /// automatic scale out again. The game follows it unless the player has
+    /// zoomed away from the last one; a chosen scale is left alone.
+    #[test]
+    fn a_resize_or_display_change_refits_the_automatic_scale() {
+        let refit = |chosen, factor, size, scale: u32, game: Option<u32>| {
+            let (mut scale, mut game) = (scale, game);
+            refit_scale(chosen, factor, size, &mut scale, game.as_mut());
+            (scale, game)
+        };
+        // Growing the window on a factor-2 display: 1 to 2, and the game too.
+        assert_eq!(refit(None, 2.0, (1280, 960), 1, Some(1)), (2, Some(2)));
+        // Outside the game.
+        assert_eq!(refit(None, 2.0, (1280, 960), 1, None), (2, None));
+        // A zoom the player made (3, not the last scale 1) is kept.
+        assert_eq!(refit(None, 2.0, (1280, 960), 1, Some(3)), (2, Some(3)));
+        // Moved to a factor-1 display at the same size, which some platforms
+        // report with no resize: down to 1.
+        assert_eq!(refit(None, 1.0, (1280, 960), 2, Some(2)), (1, Some(1)));
+        // Nothing changes when the scale is already right.
+        assert_eq!(refit(None, 2.0, (1280, 960), 2, Some(5)), (2, Some(5)));
+        // A chosen scale is never refitted, however small the window.
+        assert_eq!(refit(Some(3), 2.0, (800, 600), 3, Some(3)), (3, Some(3)));
     }
 
     /// The zone's name between "Open SubSpace" and the address when the zone
