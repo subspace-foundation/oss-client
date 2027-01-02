@@ -473,6 +473,13 @@ enum Looked {
 /// `x, y, w, h`; `None` for a slot that was `nil`.
 type LookedAt = Option<[f64; 4]>;
 
+/// What `ui.ref` gave for `index`, as a [`LookedAt`]: the half-width
+/// counts only for `energy_below`, the one point that gives it.
+#[cfg(feature = "lua")]
+fn ref_looked(index: usize, (x, y, half): (f64, f64, f64)) -> LookedAt {
+    Some([x, y, if index == 6 { half } else { 0.0 }, 0.0])
+}
+
 /// The rect `ui.slot(name)` gives the pack now, as a [`LookedAt`].
 #[cfg(feature = "lua")]
 fn slot_rect(slots: &Option<(crate::hud_slots::Board, String)>, name: &str) -> LookedAt {
@@ -3126,7 +3133,11 @@ fn context_maker(
                     Some((board, pack)) => board.slot(pack, &name),
                     None => None,
                 };
-                if let Some(d) = inner.borrow_mut().drawing.as_mut() {
+                // Only a name that can resolve is kept: a classic slot, or
+                // one the board gives this pack (its own panels, which
+                // `MAX_PANELS` bounds). Any other string is not.
+                let known = view.is_some() || crate::hud_slots::Slot::from_name(&name).is_some();
+                if let Some(d) = inner.borrow_mut().drawing.as_mut().filter(|_| known) {
                     let r = view.as_ref().map(|v| v.rect);
                     let at = r.map(|r| [r.x, r.y, r.w, r.h].map(f64::from));
                     d.looked.insert(Looked::Slot(name), at);
@@ -3190,8 +3201,8 @@ fn context_maker(
                 let index = hud_ref_index(&name)?;
                 let point = hud_ref_point(screen, index);
                 if let Some(d) = inner.borrow_mut().drawing.as_mut() {
-                    let (x, y, half) = point;
-                    d.looked.insert(Looked::Ref(index), Some([x, y, half, 0.0]));
+                    d.looked
+                        .insert(Looked::Ref(index), ref_looked(index, point));
                 }
                 Ok(hud_ref(index, point))
             })?,
@@ -4032,10 +4043,7 @@ impl Script<ClientApi> {
             // didn't read moving is nothing to its windows.
             let moved = i.looked.iter().any(|(what, was)| {
                 let now = match what {
-                    Looked::Ref(index) => {
-                        let (x, y, half) = hud_ref_point(screen, *index);
-                        Some([x, y, half, 0.0])
-                    }
+                    Looked::Ref(index) => ref_looked(*index, hud_ref_point(screen, *index)),
                     Looked::Slot(name) => slot_rect(&i.slots, name),
                 };
                 now != *was
@@ -4649,5 +4657,57 @@ mod wall_tests {
         ] {
             assert!(open.at(x, y), "({x}, {y})");
         }
+    }
+}
+
+#[cfg(all(test, feature = "lua"))]
+mod looked_tests {
+    use std::collections::BTreeMap;
+
+    use super::{ClientApi, ClientState, Looked, Screen, publish_hud_refs};
+    use crate::hud_slots::{Board, Rank};
+    use crate::{Layer, Limits, Script};
+
+    /// `ui.slot` keeps only names that can resolve: a pack asking for any
+    /// number of made-up names keeps nothing for them, while its reads of
+    /// a classic slot and of the `ui.ref` points are kept, the half-width
+    /// only for `energy_below`.
+    #[test]
+    fn only_names_that_can_resolve_are_kept() {
+        const SOURCE: &str = "function on_draw_hud(ui)
+  for i = 1, 500 do ui.slot(string.rep('x', 100) .. i) end
+  ui.slot('radar')
+  ui.ref('radar')
+  ui.ref('energy_below')
+end";
+        let api = ClientApi::new(ClientState {
+            api_version: 2,
+            ..ClientState::default()
+        });
+        publish_hud_refs([(500.0, 400.0); 12], 120.0);
+        let board = Board::default();
+        api.join_hud(&board, "test.looked", 1, Rank::Pack);
+        let files = BTreeMap::from([("scripts/main.lua".to_string(), SOURCE.as_bytes().to_vec())]);
+        let limits = Limits {
+            wall_per_second: None,
+            call_time: None,
+            ..Limits::default()
+        };
+        let (mut script, load) = Script::load(api, SOURCE.as_bytes(), files, limits, 0);
+        assert!(load.result.is_ok(), "{load:?}");
+        let o = script.draw(Layer::Hud, Screen::new(1024.0, 768.0, 1.0), 10);
+        assert!(o.result.is_ok(), "{o:?}");
+        let inner = script.api().0.borrow();
+        let kept: Vec<&Looked> = inner.looked.keys().collect();
+        assert_eq!(
+            kept,
+            [
+                &Looked::Ref(6),
+                &Looked::Ref(8),
+                &Looked::Slot("radar".into())
+            ]
+        );
+        assert_eq!(inner.looked[&Looked::Ref(6)].map(|v| v[2]), Some(120.0));
+        assert_eq!(inner.looked[&Looked::Ref(8)].map(|v| v[2]), Some(0.0));
     }
 }
