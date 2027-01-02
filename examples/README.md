@@ -14,7 +14,7 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
 | [Zone Commands](zone-commands) | `example.zone-commands` | 1.0.1 | `3bca5c3b3bdd13dc3919805fc9cf4fad9aa4dcd8ad57577498758d25330dd588` |
 | [Lighting](lighting) | `example.lighting` | 1.0.0 | `f97897a1e3200df6b9d85f0d5cc5f876cf464622ae59fa2ba9beac1be6a6a3c4` |
 | [Skins](skins) | `example.skins` | 1.0.0 | `dd4a2567cce42e5d50d97634d41db5e3a1afa5a69b5bb3bfb44826fd0402901c` |
-| [Time Trial](time-trial) | `foundation.time-trial` | 1.5.0 | `ac0fb41153f5085a8f1f89906c9368a6ef7b1dc6b692c111f6b557b5240f02a2` |
+| [Time Trial](time-trial) | `foundation.time-trial` | 1.6.0 | `f57b554f2299bee16715c87a3b1df7cc64cdbe5151c30b39d552123365e46c3b` |
 | [Hill](hill) | `foundation.hill` | 1.1.0 | `5ae2edd570a3da4b474e2c29b75f0409af877b93015f6c53626356c2b2fcf967` |
 | [Neon HUD](neon-hud) | `foundation.neon-hud` | 1.0.2 | `87c17dedc4d592a59387c6e3d44792e5b00cf0cda2fef1d7cce91d4eaf4e96be` |
 | [Name Effects](name-fx) | `foundation.name-fx` | 1.4.1 | `a548d1c3bf1589472027b56a00fdaff46482665cf70e3546db295203b41e6dc5` |
@@ -97,6 +97,8 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
   one you fly through is the one you race, each with its own best. A course may have a finish
   gate of its own instead of ending back at START. The editor key
   opens a course editor that lays one by flying it; your own course comes before the zone's.
+  Entering an arena with no course, a banner says so once, with the key that lays one; nothing
+  else is drawn there.
   The key is F8, or F9 or F10 when the player has bound the game to it (a key that types is
   never used, so no chat message opens the editor; with none free the pack says so once). While
   the editor is open it takes the keyboard's letters, and flying and firing work as usual: A
