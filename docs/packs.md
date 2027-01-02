@@ -568,8 +568,9 @@ end
   player's place, so a window anchored to an edge, a point or a slot stays
   where it was dropped. A point or slot the pack didn't read moving changes
   nothing. A slot the pack read also moves without the player when the
-  board lays itself out again: the stat box growing, the energy digits
-  changing width, or the pack resizing a panel of its own. So a pack that
+  HUD lays itself out again: the stat box growing, the energy number
+  widening or narrowing with the ship's maximum energy, or the pack
+  resizing a panel of its own. So a pack that
   moves a dropped window in the same call as such a change, or the call
   after, leaves it where the player put it; to move it on purpose, it does
   so when nothing it read has just changed. The first two calls after a
@@ -753,7 +754,7 @@ so it can say why; Time Trial asks the player to finish the message first. A pac
 already holds the capture keeps it, and calling again returns `true`. When text reaches
 the chat line from another pack's `oss.chat_input` while a capture is held, the capture
 ends first, with `release` reason `client`, and the new text then takes the line. During
-that release `oss.chat_input` is refused, so what the holder had captured is dropped
+that release `oss.chat_input` is an error, so what the holder had captured is dropped
 rather than put over the new text. Nor can a pack take the capture back in its own
 `typing` release, since the player is writing a message then.
 
