@@ -1,0 +1,209 @@
+//! oss-client#680: a window the player dropped keeps its place when the
+//! place the pack asks for changes only because the HUD's size changed (a
+//! window resize, fullscreen or a UI-scale change). A pack that moves its
+//! window with no such change still takes it back from the player.
+#![cfg(feature = "lua")]
+
+use std::collections::BTreeMap;
+
+use oss_sandbox::client::{ClientApi, ClientState, Screen};
+use oss_sandbox::widgets::{Action, Kind, Places};
+use oss_sandbox::{DrawOp, Effect, Layer, Limits, Script};
+
+/// A draggable window anchored to the right edge, 10 units in; in the
+/// arena named "moved" the pack moves it 50 units left.
+const SOURCE: &str = "function on_draw_hud(ui)
+  local moved = oss.arena_name() == 'moved'
+  local x = ui.width - 210 - (moved and 50 or 0)
+  ui.window('w', x, 40, 200, 100, { title = 'Test', draggable = true })
+end";
+
+struct Run {
+    script: Script<ClientApi>,
+    now: u64,
+}
+
+impl Run {
+    fn new(windows: Places) -> Self {
+        Self::with(SOURCE, windows)
+    }
+
+    fn with(source: &str, windows: Places) -> Self {
+        let api = ClientState {
+            api_version: 2,
+            windows,
+            ..ClientState::default()
+        };
+        let files = BTreeMap::from([("scripts/main.lua".to_string(), source.as_bytes().to_vec())]);
+        let limits = Limits {
+            wall_per_second: None,
+            call_time: None,
+            ..Limits::default()
+        };
+        let (script, load) = Script::load(ClientApi::new(api), source.as_bytes(), files, limits, 0);
+        assert!(load.result.is_ok(), "{load:?}");
+        Self { script, now: 0 }
+    }
+
+    /// The window's place after one `on_draw_hud` call on this screen.
+    fn draw(&mut self, screen: Screen) -> (f64, f64) {
+        self.now += 10;
+        let o = self.script.draw(Layer::Hud, screen, self.now);
+        assert!(o.result.is_ok(), "{o:?}");
+        o.effects
+            .iter()
+            .find_map(|e| match e {
+                Effect::Draw {
+                    op: DrawOp::Widget(w),
+                    ..
+                } if w.id == "w" => match w.kind {
+                    Kind::Window { x, y, .. } => Some((x, y)),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .expect("the window is drawn")
+    }
+
+    fn drop_at(&mut self, at: (f64, f64)) {
+        let o = self.script.widget("w", &Action::Drop(at.0, at.1), self.now);
+        assert!(o.result.is_ok(), "{o:?}");
+    }
+
+    fn stored(&self) -> Option<(f64, f64)> {
+        let places = self.script.api().take_window_places()?;
+        places.get("w")
+    }
+
+    /// Tells the pack to move its window, or not.
+    fn moved(&mut self, moved: bool) {
+        self.script
+            .api()
+            .update(|s| s.arena_name = moved.then(|| "moved".to_string()));
+    }
+}
+
+fn screen(w: f64, h: f64) -> Screen {
+    Screen::new(w, h, 1.0)
+}
+
+/// A drop, then the game's window made smaller and larger again: the
+/// window stays where it was dropped (held on screen while the screen is
+/// too small for it), and the stored place stays the drop.
+#[test]
+fn a_resize_keeps_the_drop() {
+    let mut r = Run::new(Places::default());
+    assert_eq!(r.draw(screen(1024.0, 768.0)), (814.0, 40.0));
+    r.drop_at((300.0, 200.0));
+    assert_eq!(r.draw(screen(1024.0, 768.0)), (300.0, 200.0));
+    assert_eq!(r.stored(), Some((300.0, 200.0)));
+
+    // Smaller: the pack asks for x = 430 now; the drop is kept.
+    assert_eq!(r.draw(screen(640.0, 480.0)), (300.0, 200.0));
+    assert_eq!(r.draw(screen(640.0, 480.0)), (300.0, 200.0));
+    assert_eq!(r.draw(screen(640.0, 480.0)), (300.0, 200.0), "and after");
+    assert_eq!(r.stored(), None, "nothing to store again");
+
+    // Smaller than the drop: held on screen, frame after frame.
+    let held = r.draw(screen(320.0, 180.0));
+    assert!(held.0 + 16.0 <= 320.0 && held.1 + 16.0 <= 180.0, "{held:?}");
+    assert_eq!(r.draw(screen(320.0, 180.0)), held);
+
+    // Back to full size: the drop itself again.
+    assert_eq!(r.draw(screen(1024.0, 768.0)), (300.0, 200.0));
+    assert_eq!(r.stored(), None);
+}
+
+/// A UI-scale change halves the HUD's size in HUD units, as a smaller
+/// window does: the drop is kept.
+#[test]
+fn a_ui_scale_change_keeps_the_drop() {
+    let mut r = Run::new(Places::default());
+    r.draw(Screen::new(1024.0, 768.0, 1.0));
+    r.drop_at((100.0, 100.0));
+    assert_eq!(r.draw(Screen::new(1024.0, 768.0, 1.0)), (100.0, 100.0));
+    assert_eq!(r.draw(Screen::new(512.0, 384.0, 2.0)), (100.0, 100.0));
+    assert_eq!(r.draw(Screen::new(512.0, 384.0, 2.0)), (100.0, 100.0));
+}
+
+/// The pack moving its window with no change of size takes it back from
+/// the player, as before: the drop is forgotten, and so is the stored
+/// place. So is a move made well after a resize.
+#[test]
+fn a_move_without_a_resize_forgets_the_drop() {
+    let mut r = Run::new(Places::default());
+    r.draw(screen(1024.0, 768.0));
+    r.drop_at((300.0, 200.0));
+    r.draw(screen(1024.0, 768.0));
+    assert_eq!(r.stored(), Some((300.0, 200.0)));
+    r.moved(true);
+    assert_eq!(r.draw(screen(1024.0, 768.0)), (764.0, 40.0));
+    assert!(r.stored().is_none_or(|p| p != (300.0, 200.0)));
+    let places = {
+        r.drop_at((50.0, 60.0));
+        r.draw(screen(1024.0, 768.0));
+        r.stored()
+    };
+    assert_eq!(places, Some((50.0, 60.0)));
+
+    // A resize, two quiet calls, then a move: forgotten.
+    r.draw(screen(800.0, 600.0));
+    r.draw(screen(800.0, 600.0));
+    r.draw(screen(800.0, 600.0));
+    r.moved(false);
+    assert_eq!(r.draw(screen(800.0, 600.0)), (590.0, 40.0));
+}
+
+/// Restarted after a resize, on the new screen: the stored place is the
+/// drop, and the window opens there.
+#[test]
+fn a_restart_after_a_resize_opens_at_the_drop() {
+    let mut r = Run::new(Places::default());
+    r.draw(screen(1024.0, 768.0));
+    r.drop_at((300.0, 200.0));
+    r.draw(screen(1024.0, 768.0));
+    let stored = r.script.api().take_window_places().expect("the drop");
+    r.draw(screen(800.0, 600.0));
+    r.draw(screen(800.0, 600.0));
+    assert!(r.script.api().take_window_places().is_none(), "unchanged");
+
+    let mut again = Run::new(stored);
+    assert_eq!(again.draw(screen(800.0, 600.0)), (300.0, 200.0));
+}
+
+/// A pack that lays its window out from the HUD's size at its last call,
+/// so it asks for the new place one call after the resize: the drop is
+/// kept through that call too.
+#[test]
+fn a_pack_a_call_behind_keeps_the_drop() {
+    const BEHIND: &str = "local width = nil
+function on_draw_hud(ui)
+  local x = (width or ui.width) - 210
+  width = ui.width
+  ui.window('w', x, 40, 200, 100, { title = 'Test', draggable = true })
+end";
+    let mut r = Run::with(BEHIND, Places::default());
+    r.draw(screen(1024.0, 768.0));
+    r.drop_at((300.0, 200.0));
+    assert_eq!(r.draw(screen(1024.0, 768.0)), (300.0, 200.0));
+    assert_eq!(r.stored(), Some((300.0, 200.0)));
+    assert_eq!(
+        r.draw(screen(640.0, 480.0)),
+        (300.0, 200.0),
+        "asks as before"
+    );
+    assert_eq!(r.draw(screen(640.0, 480.0)), (300.0, 200.0), "asks anew");
+    assert_eq!(r.draw(screen(640.0, 480.0)), (300.0, 200.0));
+    assert_eq!(r.stored(), None);
+}
+
+/// A window the player never moved follows the pack through a resize, as
+/// before: only a drop is kept.
+#[test]
+fn an_undragged_window_follows_a_resize() {
+    let mut r = Run::new(Places::default());
+    assert_eq!(r.draw(screen(1024.0, 768.0)), (814.0, 40.0));
+    assert_eq!(r.draw(screen(640.0, 480.0)), (430.0, 40.0));
+    assert_eq!(r.draw(screen(640.0, 480.0)), (430.0, 40.0));
+    assert_eq!(r.stored(), None);
+}

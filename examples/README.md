@@ -31,7 +31,7 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
 | [NPC HUD](npc-hud) | `foundation.npc-hud` | 1.0.0 | `fb8658ad1ef5c1a74c06852a9ec959df9d80179600860073bd6df56599ccec27` |
 | [HUD Panels](hud-panels) | `example.hud-panels` | 1.0.0 | `08b7f9fbfc500fd1534a81a08f65535909ec12e9da5186f5a012b03b48719b01` |
 | [Compact HUD](compact-hud) | `foundation.compact-hud` | 1.0.0 | `bf9eb9316c3a8be7fc5a2a2d95b12c110d189de4561f4e6f30a330db8804f59d` |
-| [Player Card](player-card) | `example.player-card` | 1.0.0 | `1c1a42f30996e44ff580f4b8a25ef02de81370f3e0633171bfcd3ae589b58bcd` |
+| [Player Card](player-card) | `example.player-card` | 1.0.0 | `40c5358407a47c81bf43e561f0c2a8a69855779130f3649c5ad47aaf6dde0ec8` |
 
 - **Voice Menu**: a key opens a menu; a digit or a click asks the zone to play one of three
   clips to everyone in the arena holding the pack, and the zone's answer plays it. Needs a
@@ -395,8 +395,8 @@ nothing is copied. They need a client that supports API 2.
   page at 0.1.0. Click a ship, on screen or on the radar, and a small card opens at the
   right of the screen: the pilot's name, the titles the zone shows, and for each game type
   their rating, wins and losses, matches played and rank. Drag the card by its title bar to
-  put it anywhere; the client remembers where for each zone, for every ship and after a
-  restart (resizing the game's window while it runs puts the card back at the right edge).
+  put it anywhere; the client remembers where for each zone, for every ship, after a
+  restart, and when the game's window is resized or the UI scale changes.
   The card keeps one width, and its lines wrap to it. The zone
   decides what a card holds; the pack asks once per selection, and again on Refresh.
   - **Answers:** a player who hides their card shows as hidden, one who left as not in this

@@ -944,6 +944,10 @@ struct Inner {
     places: BTreeMap<String, Place>,
     /// The HUD's size at the last `on_draw_hud` call.
     hud: (f64, f64),
+    /// `on_draw_hud` calls left in which a window asked somewhere new keeps
+    /// the player's drop: the one where the HUD's size changed (a window
+    /// resize, fullscreen or a UI-scale change), and the one after it.
+    resized: u8,
     /// A drop changed `state.windows`.
     places_changed: bool,
     /// The text field that has focus, by `id`.
@@ -954,6 +958,12 @@ struct Inner {
     /// The keys the host delivered down and not yet up.
     keys_down: BTreeSet<String>,
 }
+
+/// `on_draw_hud` calls, from the one where the HUD's size changed, in which
+/// a window the pack asks somewhere new keeps the player's drop: a pack
+/// anchored to an edge asks anew in the call that sees the new size, and
+/// one that lays out from the last call's size in the call after.
+const RESIZE_GRACE: u8 = 2;
 
 /// A window's place: where the pack drew it, and where it is.
 #[derive(Clone, Copy, Debug, Default)]
@@ -3397,24 +3407,37 @@ fn build_widget(
             let h = finite(&arg(a, 4), &f("h"))?;
             let title = opt_capped(&opts, "title", widgets::MAX_LABEL)?;
             let collapsed = flag("collapsed")?;
-            // A place kept while the pack draws the same x, y; the one the
-            // client remembers when it first draws the window.
-            let at = match i.places.get(&id) {
-                Some(p) if p.asked == (x, y) => p.at,
+            // A place kept while the pack draws the same x, y, or, for a
+            // place the player dropped it at, asks somewhere new only
+            // because the HUD's size just changed; the one
+            // the client remembers when it first draws the window. A kept
+            // place is drawn held on screen, and kept as it was, so the
+            // window goes back to it when the screen grows again.
+            let kept = match i.places.get(&id) {
+                Some(p) if p.asked == (x, y) => Some(p.at),
+                // Only a place the player dropped it at: a window they never
+                // moved follows the pack, as it did.
+                Some(p) if i.resized > 0 && i.state.windows.get(&id).is_some() => Some(p.at),
                 Some(_) => {
                     if i.state.windows.forget(&id) {
                         i.places_changed = true;
                     }
-                    (x, y)
+                    None
                 }
-                None => i
-                    .state
-                    .windows
-                    .get(&id)
-                    .map_or((x, y), |p| widgets::hold_place(p, w, hud)),
+                None => i.state.windows.get(&id),
+            };
+            let (keep, at) = match kept {
+                Some(p) => (p, widgets::hold_place(p, w, hud)),
+                None => ((x, y), (x, y)),
             };
             if let Some(d) = i.drawing.as_mut() {
-                d.places.insert(id.clone(), Place { asked: (x, y), at });
+                d.places.insert(
+                    id.clone(),
+                    Place {
+                        asked: (x, y),
+                        at: keep,
+                    },
+                );
             }
             let ret = match widgets::content_box(at.0, at.1, w, h, collapsed) {
                 Some(b) => MultiValue::from_vec(b.iter().map(|v| lua_number(*v)).collect()),
@@ -3949,7 +3972,13 @@ impl Script<ClientApi> {
             // The press that allowed `focus = true` is used up by this call.
             let mut i = inner.borrow_mut();
             let grant = std::mem::take(&mut i.grant);
-            i.hud = (screen.width, screen.height);
+            let hud = (screen.width, screen.height);
+            i.resized = if i.hud != hud {
+                RESIZE_GRACE
+            } else {
+                i.resized.saturating_sub(1)
+            };
+            i.hud = hud;
             i.drawing = Some(Drawing {
                 grant,
                 ..Drawing::default()
