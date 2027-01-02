@@ -953,8 +953,12 @@ The folder is read again each time the Packs menu opens, so you can try a change
 personal pack without restarting: save it in the folder and open the menu. A personal
 pack's [stock sheets](#stock-sheets) are drawn while it runs, ahead of the zone's packs,
 on the player's screen only: no zone or other player sees them, and the pack is never
-listed in `CAPS`. Its ship visuals, banners and lighting aren't loaded yet
-(oss-client#638). A personal HUD style
+listed in `CAPS`. A cosmetic personal pack's banners (`[[banner]]` tables) are offered to the
+banner editor's From pack, whether the pack runs or not and whatever the zone grants (spec
+page `banners`, "A player's own sequence from a personal pack"): the banner the player saves
+is their own sequence, checked by the art rules and the zone's limits as a drawing is, and
+sent as one, so every player sees it and nothing about the pack goes to the zone. A personal
+pack's ship visuals and ready-made (worn) banners are never used. A personal HUD style
 is listed but not started until the HUD menu offers it (oss-client#624).
 
 ## Limits

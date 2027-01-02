@@ -168,7 +168,10 @@ copy and paste a frame (Ctrl+C, Ctrl+V) and onion skin (O). The pointer over a b
 key. The left mouse button uses the picked tool and paints as it drags; the right button erases.
 The arrows and Space draw from the keyboard, Tab steps through the frames, `,` and `.` pick the
 colour and `[` and `]` the hold. L sends your banner's file again
-and shows it, and says in the chat whether it went. Ctrl+S saves: the editor first refuses a
+and shows it, and says in the chat whether it went. B (From pack) loads a banner from one of
+your own packs (a cosmetic pack with banners in the `personal-packs` folder; see
+[playing.md](playing.md#your-own-packs)), its frames and hold, in place of your drawing; each
+B loads the next. Ctrl+S then makes it your own banner, as if you had drawn it. Ctrl+S saves: the editor first refuses a
 banner that flashes, naming the frames at fault, and warns about one much of whose colour is the
 yellow or blue of team names. The banner then goes to the zone at once, and is kept as
 `oss-banner.png` beside the settings file, which `banner` and `banner_hold` then name. The editor

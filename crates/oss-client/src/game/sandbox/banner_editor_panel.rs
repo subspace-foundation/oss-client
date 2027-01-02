@@ -8,7 +8,7 @@
 use std::path::{Path, PathBuf};
 
 use super::Sandbox;
-use crate::game::banner_editor::{Action, BannerEditor};
+use crate::game::banner_editor::{Action, BannerEditor, personal_pack_banners};
 use crate::game::banner_profile;
 use crate::game::banner_seq::{self, MAX_FRAMES, Sequence};
 use crate::game::input::Stroke;
@@ -45,6 +45,12 @@ impl Sandbox {
             .and_then(|n| n.session.banner_options())
             .map_or(MAX_FRAMES, |o| usize::from(o.max_frames));
         let mut editor = BannerEditor::new(palette, own.as_ref(), max_frames);
+        // every pack read from the folder, running here or not
+        editor.offer_pack_banners(personal_pack_banners(
+            self.personal_packs
+                .iter()
+                .map(|(name, pack)| (name.as_str(), pack)),
+        ));
         if let Some(e) = problem {
             editor.tell(e, color::YELLOW);
         }
@@ -821,6 +827,35 @@ mod tests {
         s.send_banner_if_due();
         pump(&mut s, &mut zone, &mut now, 500);
         assert_eq!(zone.classic.len(), 1, "sent on going to spectator");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// oss-client#638, banners "A player's own sequence from a personal
+    /// pack": Esc+B, then B in the editor, loads a banner from a personal
+    /// pack read from the folder, running or not and with no zone grant;
+    /// Ctrl+S sends it as the player's own sequence, its frames and hold,
+    /// as a drawing goes. Nothing about the pack goes.
+    #[test]
+    fn a_personal_pack_banner_goes_as_the_own_sequence() {
+        let mut zone = Zone::new(true);
+        let mut now = 0;
+        let (mut s, dir) = logged_in(&mut zone, &mut now, "from-pack");
+        let pack = crate::game::banner_editor::tests::pack_with_banner("Mine", "star", true);
+        s.personal_packs.push(("mine.zip".into(), pack));
+        let mut input = InputState::default();
+        press(&mut s, &mut input, KeyCode::Escape, None);
+        press(&mut s, &mut input, KeyCode::KeyB, Some('b'));
+        press(&mut s, &mut input, KeyCode::KeyB, Some('b'));
+        let editor = s.banner_editor.as_ref().expect("up");
+        assert!(
+            editor
+                .status()
+                .is_some_and(|t| t.starts_with("star from Mine"))
+        );
+        save(&mut s, &mut input);
+        pump(&mut s, &mut zone, &mut now, 1_000);
+        let frames: Vec<Pixels> = (1..=3).map(|i| [i; 96]).collect();
+        assert_eq!(zone.sequence(), (30, frames));
         std::fs::remove_dir_all(&dir).ok();
     }
 
