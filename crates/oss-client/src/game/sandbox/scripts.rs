@@ -565,7 +565,19 @@ impl Sandbox {
                     }
                 }
                 Request::Message { text, color } => self.message(text, color),
-                Request::ChatInput(text) => self.chat.fill(&text),
+                Request::ChatInput(text) => {
+                    // A pack's own `chat_input` ends its capture, so a capture
+                    // still held is another pack's. The chat line wins: that
+                    // capture ends first (reason `client`, during which the
+                    // holder can't call `chat_input`), and this text then
+                    // takes the line as any `chat_input` does. The holder
+                    // can no longer hand back over it.
+                    if self.pack_host.capture_held() {
+                        let out = self.pack_host.release_capture();
+                        self.pack_requests(out);
+                    }
+                    self.chat.fill(&text);
+                }
                 Request::Configure { pack_idx, changes } => {
                     let sent = match self.net.as_mut() {
                         Some(n) => {
@@ -1562,15 +1574,15 @@ fn capture_name(key: winit::keyboard::KeyCode) -> String {
     digit.to_string()
 }
 
-/// Whether a key, while a pack holds the key capture, means the player is
-/// writing a message: it types a character and the capture does not take it
-/// (Space, a punctuation mark, a character from an IME). Held repeats do not
-/// count; the key that started them did.
 /// A stroke that puts a character on the chat line.
 fn types(stroke: &Stroke) -> bool {
     !stroke.repeat && stroke.text.is_some_and(|c| !c.is_control())
 }
 
+/// Whether a key, while a pack holds the key capture, means the player is
+/// writing a message: it types a character and the capture does not take it
+/// (Space, a punctuation mark, a character from an IME). Held repeats do not
+/// count; the key that started them did.
 fn ends_capture_by_typing(stroke: &Stroke) -> bool {
     let captured = stroke
         .key
@@ -3768,6 +3780,93 @@ mod action_keys {
             said(&s)
         );
         assert!(s.pack_host.capture_held());
+    }
+
+    /// oss-client#698: one pack holds the key capture and another puts text
+    /// on the chat line. The holder's capture ends first (reason `client`),
+    /// and the other pack's text takes the line; the holder, whose
+    /// `chat_input` is refused outside the player's own input, can't put
+    /// anything over it. Then: a typing release is the player writing a
+    /// message, so the holder can't take the capture back in it.
+    #[test]
+    fn another_packs_text_ends_a_held_capture_first() {
+        let dir =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/voice-menu");
+        let load = |id: &str, source: &str| {
+            let mut pack = oss_session::pack::load_local(&dir).expect("the example pack loads");
+            pack.manifest.pack_id = id.into();
+            pack.files =
+                BTreeMap::from([("scripts/main.lua".to_string(), source.as_bytes().to_vec())]);
+            pack.entry = Some("scripts/main.lua".into());
+            pack
+        };
+        // The holder takes the letters on F8 and, on any release, says why,
+        // tries to hand back what it held, and tries to take the letters
+        // again.
+        let holder = load(
+            "test.holder",
+            "function on_load() assert(oss.bind_key('F8')) end
+             function on_ui_event(ev)
+               if ev.kind == 'key' and ev.down and ev.key == 'F8' then
+                 assert(oss.capture_keys())
+               elseif ev.kind == 'release' then
+                 print('released ' .. ev.reason)
+                 local ok, got = pcall(oss.capture_keys)
+                 print('again ' .. tostring(ok and got))
+                 ok, got = pcall(oss.chat_input, 'held')
+                 print('handed ' .. tostring(ok and got))
+               end
+             end",
+        );
+        // The other puts a line on F9.
+        let other = load(
+            "test.other",
+            "function on_load() assert(oss.bind_key('F9')) end
+             function on_ui_event(ev)
+               if ev.kind == 'key' and ev.down and ev.key == 'F9' then
+                 oss.chat_input(':Pilot2:')
+               end
+             end",
+        );
+        let mut s = Sandbox::for_test();
+        let reserved = s.pack_reserved.clone();
+        s.pack_host.start(&holder, 3, reserved.clone());
+        s.pack_host.start(&other, 4, reserved);
+        assert!(
+            s.route_pack_keys(vec![Stroke::press(KeyCode::F8)])
+                .is_empty()
+        );
+        assert!(s.pack_host.capture_held());
+
+        assert!(
+            s.route_pack_keys(vec![Stroke::press(KeyCode::F9)])
+                .is_empty()
+        );
+        assert!(!s.pack_host.capture_held(), "the holder's capture ended");
+        assert_eq!(s.chat.input, ":Pilot2:", "the other pack's text is last");
+        let said = s.pack_host.console_text();
+        let tail = |n: usize| said[said.len() - n..].to_vec();
+        assert!(tail(3)[0].ends_with("released client"), "{said:?}");
+        assert!(
+            tail(3)[2].ends_with("handed false"),
+            "no hand-back: {said:?}"
+        );
+
+        // A typing release: the Space goes on to the line after it, and the
+        // holder can't take the letters back.
+        s.chat.input.clear();
+        assert!(
+            s.route_pack_keys(vec![Stroke::press(KeyCode::F8)])
+                .is_empty()
+        );
+        assert!(s.pack_host.capture_held());
+        let space = Stroke::press(KeyCode::Space).typing(' ');
+        assert_eq!(s.route_pack_keys(vec![space]).len(), 1, "the Space types");
+        let said = s.pack_host.console_text();
+        let tail = said[said.len() - 3..].to_vec();
+        assert!(tail[0].ends_with("released typing"), "{said:?}");
+        assert!(!tail[1].ends_with("again true"), "{said:?}");
+        assert!(!s.pack_host.capture_held(), "{said:?}");
     }
 
     /// While Settings is up the game runs on an idle input with the player's

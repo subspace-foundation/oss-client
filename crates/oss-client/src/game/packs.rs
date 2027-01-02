@@ -1896,6 +1896,12 @@ impl Packs {
     /// the chat line.
     pub fn release_capture_typing(&mut self) -> Vec<Request> {
         self.settle_clock();
+        // The key goes on to the chat line: the player is writing a message,
+        // so the pack can't take the capture back in its `release`. Only
+        // for the release: the host says what the line holds after it.
+        let was = std::mem::replace(&mut self.chat_open, true);
+        self.mark_capture_elsewhere();
+        self.chat_open = was;
         self.release_capture_for(Release::Typing)
     }
 
@@ -3472,6 +3478,38 @@ mod tests {
         pack.files = BTreeMap::from([("scripts/main.lua".to_string(), source.as_bytes().to_vec())]);
         pack.entry = Some("scripts/main.lua".into());
         pack
+    }
+
+    /// A click is input a pack may answer by capturing the keys: with text
+    /// on the chat line the capture is refused there too, and with the line
+    /// empty it is the pack's.
+    #[test]
+    fn a_click_cannot_take_the_letters_from_a_message_being_written() {
+        let mut packs = on_test_clock();
+        packs.start(
+            &script_pack(
+                "function on_ui_event(ev)
+                   if ev.kind == 'click' then
+                     print('captured ' .. tostring(oss.capture_keys()))
+                   end
+                 end",
+            ),
+            3,
+            BTreeSet::new(),
+        );
+        let said = |packs: &Packs| packs.console_text().last().cloned().unwrap_or_default();
+        let r = super::Rect::new(0.0, 0.0, 10.0, 10.0);
+        packs.list[0].buttons = vec![(r, "b".to_string())];
+        packs.set_chat_open(true);
+        assert!(packs.click(1.0, 1.0).0);
+        assert!(said(&packs).ends_with("captured false"), "{}", said(&packs));
+        assert!(!packs.capture_held());
+
+        packs.list[0].buttons = vec![(r, "b".to_string())];
+        packs.set_chat_open(false);
+        assert!(packs.click(1.0, 1.0).0);
+        assert!(said(&packs).ends_with("captured true"), "{}", said(&packs));
+        assert!(packs.capture_held());
     }
 
     fn messages(out: &[Request]) -> Vec<String> {
@@ -6456,6 +6494,7 @@ end";
         );
         route_key(&mut packs, "S");
         route_key(&mut packs, "S");
+        assert!(!packs.capture_held(), "saving gives the letters back");
         go(&mut packs, at(2000.0, 2100.0));
         let text = hud_text(&mut packs);
         assert!(text.contains(&"Your course".to_owned()), "{text:?}");
