@@ -6316,6 +6316,55 @@ end";
             ["No course here, and no key is free for the editor"]
         );
         assert!(banner(&[], "scf").is_empty(), "scf has a course");
+
+        // The zone's course arriving just after the entry (a connection's
+        // first arena, with the pack already on disk) takes it down.
+        let free = default_reserved();
+        let mut packs = on_test_clock();
+        packs.start(&load_example("time-trial"), 4, free.clone());
+        packs.arena(Some("nowhere"));
+        fly(
+            &mut packs,
+            &mut None,
+            0.2,
+            at(2000.0, 2000.0),
+            "nowhere",
+            &free,
+        );
+        let no_course = |packs: &mut Packs| {
+            last_hud_text(packs)
+                .iter()
+                .any(|t| t.starts_with("No course here"))
+        };
+        assert!(no_course(&mut packs));
+        packs.settings(
+            Some(4),
+            Some(oss_sandbox::client::PackSettings {
+                revision: 1,
+                entries: [(
+                    "course.1".to_string(),
+                    b"v1|Hall Run|7968,7520,80;8576,6800,80;7376,6800,80|".to_vec(),
+                )]
+                .into(),
+                can_configure: false,
+            }),
+        );
+        fly(
+            &mut packs,
+            &mut None,
+            0.2,
+            at(2000.0, 2000.0),
+            "nowhere",
+            &free,
+        );
+        assert!(!no_course(&mut packs), "{:?}", last_hud_text(&mut packs));
+        assert!(
+            last_hud_text(&mut packs)
+                .iter()
+                .any(|t| t.contains("Hall Run")),
+            "the zone's course is raced: {:?}",
+            last_hud_text(&mut packs)
+        );
     }
 
     /// Setup never takes the editor's key: for zone staff the editor has F8

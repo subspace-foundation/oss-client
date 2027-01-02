@@ -632,13 +632,17 @@ local function close_editor()
 end
 
 -- Entering an arena with no course says so once, with the key that lays
--- one: the pack draws nothing else there.
+-- one: the pack draws nothing else there. The banner shown, so that a course
+-- arriving just after can take it down.
+local no_course_text = nil
 local function say_no_course()
+  no_course_text = nil
   if course then return end
   local text = KEYS.edit and ('No course here: ' .. KEYS.edit .. ' lays one')
     or 'No course here, and no key is free for the editor'
   if may_setup() then text = text .. ', ' .. KEYS.setup .. ' sets one for the zone' end
   show(text, 'yellow', 5)
+  no_course_text = text
 end
 
 function on_arena_enter(name)
@@ -648,7 +652,9 @@ function on_arena_enter(name)
   last_x = nil
   bind_setup()
   load_course()
-  -- Settings that came with the arena entry arrive before this hook.
+  -- The zone's settings may come before this hook or just after it (a
+  -- connection's first arena, with the pack already on disk): on_settings
+  -- then loads the course and takes the banner down.
   report_zone_courses()
   say_no_course()
 end
@@ -672,6 +678,9 @@ function on_settings()
   else
     load_course()
   end
+  -- A course that came after the arena entry: the banner saying there is
+  -- none goes.
+  if course and no_course_text and banner == no_course_text then banner_left = 0 end
   report_zone_courses()
 end
 

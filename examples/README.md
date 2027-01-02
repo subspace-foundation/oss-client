@@ -14,7 +14,7 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
 | [Zone Commands](zone-commands) | `example.zone-commands` | 1.0.1 | `3bca5c3b3bdd13dc3919805fc9cf4fad9aa4dcd8ad57577498758d25330dd588` |
 | [Lighting](lighting) | `example.lighting` | 1.0.0 | `f97897a1e3200df6b9d85f0d5cc5f876cf464622ae59fa2ba9beac1be6a6a3c4` |
 | [Skins](skins) | `example.skins` | 1.0.0 | `dd4a2567cce42e5d50d97634d41db5e3a1afa5a69b5bb3bfb44826fd0402901c` |
-| [Time Trial](time-trial) | `foundation.time-trial` | 1.6.0 | `250d87ef89d0e1910884cf943250062f69b20d9b2d28564e777f1d69f5af539e` |
+| [Time Trial](time-trial) | `foundation.time-trial` | 1.6.0 | `1e1faf9cb2cc31802e5fc1f78f1fd59e18677e41ca82a71dea1e59d287a2d187` |
 | [Hill](hill) | `foundation.hill` | 1.1.0 | `5ae2edd570a3da4b474e2c29b75f0409af877b93015f6c53626356c2b2fcf967` |
 | [Neon HUD](neon-hud) | `foundation.neon-hud` | 1.0.2 | `87c17dedc4d592a59387c6e3d44792e5b00cf0cda2fef1d7cce91d4eaf4e96be` |
 | [Name Effects](name-fx) | `foundation.name-fx` | 1.4.1 | `a548d1c3bf1589472027b56a00fdaff46482665cf70e3546db295203b41e6dc5` |
