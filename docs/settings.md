@@ -123,7 +123,8 @@ Flip it from the HUD menu: Esc, then H, then B. With it off the HUD is drawn exa
 Esc, then H (or `?hud`) opens the HUD menu. It lists who draws each part of the HUD, and:
 
 - P, "Let packs change my HUD" (on by default);
-- S, the HUD style;
+- S, the HUD style: the zone's styles, then your own (marked "(yours)"; see
+  [playing.md](playing.md#your-own-packs)), then none;
 - B, Boxed HUD (above);
 - E, the layout editor, where you move, resize, turn, hide and reset the parts;
 - **R, Reset to classic:** clears your layout: every place, size, turn and hide you gave the
