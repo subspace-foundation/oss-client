@@ -26,10 +26,10 @@ end
 
 local function frame(ui)
   local x0 = math.floor((ui.width - W) / 2)
-  -- Centred above the chat (72 units), below the player list, and on screen
-  -- where the screen is tall enough.
+  -- Centred above the chat (72 units) and below the player list; above the
+  -- chat before below the list, and on screen before either.
   local y0 = math.max(kit.window_top(ui), math.floor((ui.height - 72 - H) / 2))
-  y0 = math.max(6, math.min(y0, ui.height - 6 - H))
+  y0 = math.max(6, math.min(y0, ui.height - 72 - H))
   local F = {}
   function F.text(x, y, s, color, opts)
     local o = opts or {}

@@ -43,16 +43,14 @@ function kit.ref(ui, name)
 end
 
 -- The top of the space a window may use: below the player list (the
--- client's stat box) where the client says where the list ends, but never
--- lower than a quarter of the way down, so a long list doesn't squeeze the
--- window away; a window over a long list is the price.
+-- client's stat box), where the client says the list ends (otherwise where
+-- it ends with one player in it, 33 units down), but never lower than a
+-- quarter of the way down, so a long list doesn't squeeze the window away;
+-- a window over a long list is the price.
 function kit.window_top(ui)
-  local top = 6
   local _, list_bottom = kit.ref(ui, 'stat_box')
-  if list_bottom then
-    top = math.max(top, math.min(math.floor(list_bottom) + 4, math.floor(ui.height / 4)))
-  end
-  return top
+  list_bottom = list_bottom or 33
+  return math.max(6, math.min(math.floor(list_bottom) + 4, math.floor(ui.height / 4)))
 end
 
 function kit.signed(n)

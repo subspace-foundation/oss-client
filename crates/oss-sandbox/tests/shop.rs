@@ -740,15 +740,18 @@ fn window_bounds(r: &mut Run) -> [f64; 4] {
 }
 
 /// #704: in both styles, with the catalogue in and without it, the window
-/// lies wholly on screen at 640x480 and 800x600, below the player list (with
-/// one player in it, and with about six) and above the chat.
+/// lies wholly on screen at 640x480 and 800x600, above the chat and between
+/// the HUD's side columns. It is below the player list with one player in it
+/// and with about six; with the list past a quarter of the screen it may
+/// cover the list, but not the chat. With one player it also clears the
+/// radar and the line of text over it.
 #[test]
 fn the_window_lies_on_screen_below_the_player_list() {
     for style in ["classic", "modern"] {
         for screen in [(640.0, 480.0), (800.0, 600.0)] {
             for (catalogue, list) in [false, true]
                 .into_iter()
-                .flat_map(|c| [(c, 33.0), (c, 100.0)])
+                .flat_map(|c| [(c, 33.0), (c, 100.0), (c, 160.0)])
             {
                 let mut r = Run::with(move |s| {
                     s.store
@@ -763,14 +766,26 @@ fn the_window_lies_on_screen_below_the_player_list() {
                 }
                 r.run(100);
                 let [x0, y0, x1, y1] = window_bounds(&mut r);
+                let list = f64::from(list);
                 let what = format!("{style} at {screen:?}, catalogue {catalogue}, list to {list}");
+                let (w, h) = screen;
+                let (columns_left, _, _) = weapon_column(w, h);
                 assert!(x0 < x1 && y0 < y1, "{what}: nothing drawn");
-                assert!(x0 >= 0.0 && x1 <= screen.0, "{what}: {x0}..{x1} across");
                 assert!(
-                    y0 > f64::from(r.stat_box.1) && y1 <= screen.1 - 72.0,
-                    "{what}: {y0}..{y1} down, the list ending at {}",
-                    r.stat_box.1
+                    x0 >= 26.0 && x1 <= columns_left,
+                    "{what}: {x0}..{x1} across, between the columns at 26 and {columns_left}"
                 );
+                assert!(y0 >= 6.0 && y1 <= h - 72.0, "{what}: {y0}..{y1} down");
+                if list < h / 4.0 {
+                    assert!(y0 > list, "{what}: {y0} down, the list ending at {list}");
+                }
+                if list == 33.0 {
+                    let (radar_text, _) = radar_text_top(w, h);
+                    assert!(
+                        y1 <= radar_text,
+                        "{what}: {y1} down, the radar's text at {radar_text}"
+                    );
+                }
             }
         }
     }
