@@ -620,6 +620,9 @@ impl Sandbox {
         }
         let strokes = self.route_field_keys(strokes);
         let mut kept = Vec::with_capacity(strokes.len());
+        // A character kept earlier in this frame reaches the chat line only
+        // after this, but the player is writing a message already.
+        let mut typed = false;
         for stroke in strokes {
             // A pack holding the key capture takes the keys that type, held
             // repeats included, so none of them reaches the chat line; an
@@ -643,14 +646,20 @@ impl Sandbox {
             if self.pack_host.capture_held() && ends_capture_by_typing(&stroke) {
                 let out = self.pack_host.release_capture_typing();
                 self.pack_requests(out);
+                typed = true;
                 kept.push(stroke);
                 continue;
             }
             let Some(key) = stroke.first_press() else {
+                typed |= types(&stroke);
                 kept.push(stroke);
                 continue;
             };
             let name = key_name(key);
+            // Whether the player is writing a message, for each pack that
+            // may take the capture in answer to this key.
+            self.pack_host
+                .set_chat_open(typed || !self.chat.input.is_empty());
             // A letter a pack holds as its menu key, with the chat line empty,
             // opens that pack's menu instead of starting a line.
             if oss_sandbox::client::is_letter_key(&name) && !self.menu && self.chat.input.is_empty()
@@ -689,6 +698,7 @@ impl Sandbox {
                     continue;
                 }
             }
+            typed |= types(&stroke);
             kept.push(stroke);
         }
         kept
@@ -1556,6 +1566,11 @@ fn capture_name(key: winit::keyboard::KeyCode) -> String {
 /// writing a message: it types a character and the capture does not take it
 /// (Space, a punctuation mark, a character from an IME). Held repeats do not
 /// count; the key that started them did.
+/// A stroke that puts a character on the chat line.
+fn types(stroke: &Stroke) -> bool {
+    !stroke.repeat && stroke.text.is_some_and(|c| !c.is_control())
+}
+
 fn ends_capture_by_typing(stroke: &Stroke) -> bool {
     let captured = stroke
         .key
@@ -3654,6 +3669,105 @@ mod action_keys {
         }
         assert!(s.route_pack_keys(f9()).is_empty(), "the action takes it");
         assert!(fired(&s), "{:?}", s.pack_host.console_text());
+    }
+
+    /// A pack's bound key pressed while the player is writing a message
+    /// (text on the chat line, or typed earlier in the same frame) still
+    /// reaches the pack, but `oss.capture_keys` refuses: the letters that
+    /// follow are the message's, and nothing the pack hands back can wipe
+    /// it.
+    #[test]
+    fn a_bound_key_cannot_take_the_letters_from_a_message_being_written() {
+        let dir =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/voice-menu");
+        let mut pack = oss_session::pack::load_local(&dir).expect("the example pack loads");
+        pack.manifest.pack_id = "test.capture".into();
+        pack.files = BTreeMap::from([(
+            "scripts/main.lua".to_string(),
+            b"function on_load() assert(oss.bind_key('F8')) assert(oss.bind_key('F9')) end
+              function on_ui_event(ev)
+                if ev.kind == 'key' and ev.down and ev.key == 'F8' then
+                  print('captured ' .. tostring(oss.capture_keys()))
+                  oss.release_keys()
+                elseif ev.kind == 'key' and ev.down and ev.key == 'F9' then
+                  print('captured ' .. tostring(oss.capture_keys()))
+                end
+              end"
+            .to_vec(),
+        )]);
+        pack.entry = Some("scripts/main.lua".into());
+        let mut s = Sandbox::for_test();
+        let reserved = s.pack_reserved.clone();
+        s.pack_host.start(&pack, 3, reserved);
+        let said = |s: &Sandbox| -> Vec<String> {
+            s.pack_host
+                .console_text()
+                .iter()
+                .filter(|l| l.contains("captured "))
+                .cloned()
+                .collect()
+        };
+        let f8 = Stroke::press(KeyCode::F8);
+
+        // Text on the line: the key reaches the pack, the capture is refused.
+        s.chat.input = "hello".into();
+        assert!(s.route_pack_keys(vec![f8]).is_empty(), "the pack's key");
+        assert!(
+            said(&s)
+                .last()
+                .is_some_and(|l| l.ends_with("captured false")),
+            "{:?}",
+            said(&s)
+        );
+
+        // Typed in the same frame, before it reached the line.
+        s.chat.input.clear();
+        let kept = s.route_pack_keys(vec![Stroke::text('h'), f8]);
+        assert_eq!(kept.len(), 1, "the character goes on to the line");
+        assert!(
+            said(&s)
+                .last()
+                .is_some_and(|l| l.ends_with("captured false")),
+            "{:?}",
+            said(&s)
+        );
+
+        // A key that types, in the same frame.
+        let h = Stroke::press(KeyCode::KeyH).typing('h');
+        assert_eq!(s.route_pack_keys(vec![h, f8]).len(), 1);
+        assert!(
+            said(&s)
+                .last()
+                .is_some_and(|l| l.ends_with("captured false")),
+            "{:?}",
+            said(&s)
+        );
+
+        // An empty line: the capture is the pack's.
+        assert!(s.route_pack_keys(vec![f8]).is_empty());
+        assert!(
+            said(&s)
+                .last()
+                .is_some_and(|l| l.ends_with("captured true")),
+            "{:?}",
+            said(&s)
+        );
+
+        // A pack holding the capture when text reaches the line (another
+        // pack put it there) keeps it: calling again returns true.
+        let f9 = Stroke::press(KeyCode::F9);
+        assert!(s.route_pack_keys(vec![f9]).is_empty());
+        assert!(s.pack_host.capture_held());
+        s.chat.input = "from another pack".into();
+        assert!(s.route_pack_keys(vec![f9]).is_empty());
+        assert!(
+            said(&s)
+                .last()
+                .is_some_and(|l| l.ends_with("captured true")),
+            "{:?}",
+            said(&s)
+        );
+        assert!(s.pack_host.capture_held());
     }
 
     /// While Settings is up the game runs on an idle input with the player's

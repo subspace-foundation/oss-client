@@ -1808,8 +1808,11 @@ impl Packs {
     /// Tells every pack whether another running pack holds the key capture,
     /// so `oss.capture_keys` refuses while one does (lua-client-api: it
     /// "returns false, and changes nothing, when another pack holds the
-    /// capture"). Called before each input a pack may answer by capturing.
+    /// capture"), and whether the chat line has text, so it refuses while
+    /// the player is writing a message. Called before each input a pack may
+    /// answer by capturing.
     fn mark_capture_elsewhere(&self) {
+        let chat_open = self.chat_open;
         let held: Vec<bool> = self
             .list
             .iter()
@@ -1817,7 +1820,10 @@ impl Packs {
             .collect();
         for (i, p) in self.list.iter().enumerate() {
             let elsewhere = held.iter().enumerate().any(|(k, h)| *h && k != i);
-            p.api.update(|s| s.capture_elsewhere = elsewhere);
+            p.api.update(|s| {
+                s.capture_elsewhere = elsewhere;
+                s.chat_open = chat_open;
+            });
         }
     }
 
@@ -5879,8 +5885,8 @@ end";
             entries: [("course.1".to_string(), value.as_bytes().to_vec())].into(),
             can_configure,
         };
-        // Only the keys every client keeps are refused, so the editor's are free.
-        let free = always_reserved();
+        // The game's default keys are refused: the editor has F8, Setup F9.
+        let free = default_reserved();
         let mut packs = on_test_clock();
         packs.start(&load_example("time-trial"), 4, free.clone());
         packs.arena(Some("scf"));
@@ -5901,17 +5907,20 @@ end";
         assert_eq!(go(&mut packs, 2.0, at(7376.0, 6800.0)), ["sounds/gate.wav"]);
         assert_eq!(go(&mut packs, 2.0, at(7968.0, 7520.0)), ["sounds/best.wav"]);
 
-        // Setup edits the zone course the player is at: two gates more, End.
-        let press = |packs: &mut Packs, key: &str| {
-            let (_, mut out) = packs.key(key, true);
-            out.extend(packs.key(key, false).1);
-            out
-        };
-        assert!(press(&mut packs, "PgUp").is_empty());
+        // Setup edits the zone course the player is at: one gate more, then
+        // S, which asks first, and S again.
+        let press = |packs: &mut Packs, key: &str| route_key(packs, key).1;
+        assert!(press(&mut packs, "F9").is_empty());
         assert!(hud_text(&mut packs).contains(&"Zone setup: 3 gates".to_owned()));
         go(&mut packs, 0.5, at(7968.0, 4896.0));
-        press(&mut packs, "Insert");
-        let out = press(&mut packs, "End");
+        press(&mut packs, "A");
+        assert!(press(&mut packs, "S").is_empty(), "the first S only asks");
+        let text = hud_text(&mut packs);
+        assert!(
+            text.contains(&"S again: save for all".to_owned()),
+            "{text:?}"
+        );
+        let out = press(&mut packs, "S");
         let want = "v1|Hall Run|7968,7520,80;8576,6800,80;7376,6800,80;7968,4896,112|";
         let sent: Vec<_> = out
             .iter()
@@ -5939,14 +5948,14 @@ end";
 
         // A player the zone does not let configure gets no Setup.
         packs.settings(Some(4), Some(zone(3, want, false)));
-        press(&mut packs, "PgUp");
+        press(&mut packs, "F9");
         let text = hud_text(&mut packs);
         assert!(
             text.contains(&"Only zone staff can set up courses here".to_owned()),
             "{text:?}"
         );
         assert!(
-            !press(&mut packs, "End")
+            !press(&mut packs, "S")
                 .iter()
                 .any(|r| matches!(r, Request::Configure { .. }))
         );
@@ -6032,7 +6041,7 @@ end";
     }
 
     /// Time Trial binds its Setup key only once the zone lets the player
-    /// configure, so everyone else keeps PgUp and F8; and Setup edits the
+    /// configure, so everyone else keeps the keys it would take; and Setup edits the
     /// zone's course even while the player races a course of their own.
     #[test]
     fn time_trial_setup_is_bound_for_staff_and_edits_beside_a_private_course() {
@@ -6043,7 +6052,7 @@ end";
             entries: [("course.1".to_string(), course.as_bytes().to_vec())].into(),
             can_configure,
         };
-        let free = always_reserved();
+        let free = default_reserved();
         let mut packs = on_test_clock();
         packs.start(&load_example("time-trial"), 4, free.clone());
         packs.settings(Some(4), Some(zone(false)));
@@ -6053,41 +6062,45 @@ end";
             fly(packs, &mut last, 0.5, me, "scf", &free);
         };
         go(&mut packs, at(7968.0, 7800.0));
-        // Not staff: neither key is taken.
-        for key in ["PgUp", "F8"] {
+        // Not staff: neither key Setup might take is taken (the editor
+        // has F8).
+        for key in ["F9", "F10"] {
             let (taken, _) = packs.key(key, true);
             packs.key(key, false);
             assert!(!taken, "{key} stays the player's");
         }
 
-        // The zone now allows it: PgUp is bound for Setup, F8 stays free.
+        // The zone now allows it: F9 is bound for Setup, F10 stays free.
         packs.settings(Some(4), Some(zone(true)));
-        let press = |packs: &mut Packs, key: &str| {
-            let (taken, mut out) = packs.key(key, true);
-            out.extend(packs.key(key, false).1);
-            (taken, out)
-        };
+        let press = route_key;
 
         // A course of the player's own, laid with the editor, is raced instead.
-        press(&mut packs, "Home");
+        press(&mut packs, "F8");
         go(&mut packs, at(2000.0, 2000.0));
-        press(&mut packs, "Insert");
+        press(&mut packs, "A");
         go(&mut packs, at(2400.0, 2000.0));
-        press(&mut packs, "Insert");
-        press(&mut packs, "End");
+        press(&mut packs, "A");
+        press(&mut packs, "S");
+        let text = hud_text(&mut packs);
+        assert!(
+            text.contains(&"S again: save, best reset".to_owned()),
+            "{text:?}"
+        );
+        press(&mut packs, "S");
         go(&mut packs, at(2000.0, 2100.0));
         assert!(hud_text(&mut packs).contains(&"Your course".to_owned()));
 
         // Setup still opens the zone's course, and saving it keeps its gates.
-        let (taken, _) = press(&mut packs, "PgUp");
+        let (taken, _) = press(&mut packs, "F9");
         assert!(taken);
         assert!(
-            !press(&mut packs, "F8").0,
+            !press(&mut packs, "F10").0,
             "only one key is bound for Setup"
         );
         let text = hud_text(&mut packs);
         assert!(text.contains(&"Zone setup: 3 gates".to_owned()), "{text:?}");
-        let sent: Vec<_> = press(&mut packs, "End")
+        press(&mut packs, "S");
+        let sent: Vec<_> = press(&mut packs, "S")
             .1
             .into_iter()
             .filter_map(|r| match r {
@@ -6106,6 +6119,347 @@ end";
         assert!(packs.settings.is_empty());
         go(&mut packs, at(2000.0, 2100.0));
         assert!(hud_text(&mut packs).contains(&"Your course".to_owned()));
+    }
+
+    /// The keys a pack may not bind with the game's default key table, as
+    /// the client works them out: the game's own bindings and the keys that
+    /// type.
+    fn default_reserved() -> BTreeSet<String> {
+        use crate::game::input::{Action, Bindings, key_name};
+        let bindings = Bindings::default();
+        let mut keys = always_reserved();
+        for action in Action::ALL {
+            for b in bindings.get(action) {
+                keys.insert(key_name(b.key));
+            }
+        }
+        keys
+    }
+
+    /// A key pressed and let go, routed as the client routes it
+    /// (`route_pack_keys`): to the pack holding the capture if it takes that
+    /// key, as a letter to the pack whose menu key it is, or to the pack that
+    /// bound it. Returns whether a pack took it, and the requests. Simpler
+    /// than the client: no reserved-key check (a pack cannot bind one), no
+    /// typing release for Space and the like, and no chat line, HUD editor
+    /// or client menu to hold keys back; it also sends a key-up through
+    /// [`Packs::key`], which Time Trial ignores.
+    fn route_key(packs: &mut Packs, key: &str) -> (bool, Vec<Request>) {
+        if packs.capture_held() && packs.captures(key) {
+            return packs.captured_key(key);
+        }
+        if oss_sandbox::client::is_letter_key(key) {
+            return packs.menu_key(key);
+        }
+        let (taken, mut out) = packs.key(key, true);
+        out.extend(packs.key(key, false).1);
+        (taken, out)
+    }
+
+    /// A pack that binds `keys` first, as other example packs do: menu
+    /// keys for letters, bound keys for the rest.
+    fn holding(keys: &[&str]) -> Pack {
+        let binds: Vec<String> = keys
+            .iter()
+            .map(|k| {
+                let f = if k.len() == 1 {
+                    "bind_menu_key"
+                } else {
+                    "bind_key"
+                };
+                format!("assert(oss.{f}('{k}'))")
+            })
+            .collect();
+        script_pack(&format!("function on_load() {} end", binds.join(" ")))
+    }
+
+    /// The HUD text of the last pack started, as [`hud_text`] gives the
+    /// first's.
+    fn last_hud_text(packs: &mut Packs) -> Vec<String> {
+        packs.draw_hooks(Layer::Hud, SCREEN);
+        let last = packs.list.last().expect("a pack");
+        last.hud
+            .iter()
+            .filter_map(|op| match op {
+                DrawOp::Panel { title: Some(t), .. } => Some(t.clone()),
+                DrawOp::Text { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The key that opens Time Trial's editor (the last pack started), of
+    /// those it may try: each is pressed in turn, and the first that opens
+    /// it is closed again.
+    fn time_trial_editor_key(packs: &mut Packs) -> Option<String> {
+        packs.arena(Some("nowhere"));
+        for key in ["F8", "F9", "F10"] {
+            route_key(packs, key);
+            let text = last_hud_text(packs);
+            if text.iter().any(|t| t.starts_with("Course editor:")) {
+                assert!(text.contains(&format!("Esc or {key} cancels")), "{text:?}");
+                route_key(packs, key);
+                assert!(
+                    !last_hud_text(packs)
+                        .iter()
+                        .any(|t| t.starts_with("Course editor:"))
+                );
+                return Some(key.to_owned());
+            }
+        }
+        None
+    }
+
+    /// Time Trial 1.5.0's editor key is F8, then F9 and F10, skipping those
+    /// the game holds (a player's own bindings), and with none free it says
+    /// so once, on the console. It never takes a letter, so no chat message
+    /// opens it. A key from `bind_key` is shared: another pack binding F8
+    /// to F10 leaves it F8, and a press reaches both packs.
+    #[test]
+    fn time_trial_editor_key_falls_back_past_the_games_keys() {
+        let got = |others: &[&str], game: &[&str]| {
+            let mut reserved = default_reserved();
+            reserved.extend(game.iter().map(|k| k.to_string()));
+            let mut packs = on_test_clock();
+            if !others.is_empty() {
+                packs.start(&holding(others), 3, reserved.clone());
+            }
+            packs.start(&load_example("time-trial"), 4, reserved.clone());
+            let key = time_trial_editor_key(&mut packs);
+            let said = packs
+                .console_lines()
+                .iter()
+                .filter(|l| l.text.contains("no key is free"))
+                .count();
+            (key, said)
+        };
+        let key = |k: &str| (Some(k.to_owned()), 0);
+        assert_eq!(got(&[], &[]), key("F8"));
+        assert_eq!(got(&[], &["F8"]), key("F9"));
+        assert_eq!(got(&[], &["F8", "F9"]), key("F10"));
+        assert_eq!(got(&[], &["F8", "F9", "F10"]), (None, 1));
+        assert_eq!(
+            got(&["F8", "F9", "F10"], &[]),
+            key("F8"),
+            "shared with a pack"
+        );
+    }
+
+    /// Setup never takes the editor's key: for zone staff the editor has F8
+    /// and Setup the next free, F9. Setup closed by the zone gives the
+    /// letters back.
+    #[test]
+    fn time_trial_setup_skips_the_editors_key() {
+        let zone = PackSettings {
+            revision: 2,
+            entries: [(
+                "course.1".to_string(),
+                b"v1|Hall Run|7968,7520,80;8576,6800,80;7376,6800,80|".to_vec(),
+            )]
+            .into(),
+            can_configure: true,
+        };
+        let free = default_reserved();
+        let mut packs = on_test_clock();
+        packs.start(&load_example("time-trial"), 4, free.clone());
+        packs.settings(Some(4), Some(zone.clone()));
+        packs.arena(Some("scf"));
+        fly(&mut packs, &mut None, 0.5, at(7968.0, 7800.0), "scf", &free);
+        route_key(&mut packs, "F8");
+        let text = hud_text(&mut packs);
+        assert!(
+            text.contains(&"Course editor: 3 gates".to_owned()),
+            "{text:?}"
+        );
+        assert!(text.contains(&"Esc or F8 cancels".to_owned()), "{text:?}");
+        route_key(&mut packs, "F9");
+        let text = hud_text(&mut packs);
+        assert!(text.contains(&"Zone setup: 3 gates".to_owned()), "{text:?}");
+        assert!(text.contains(&"Esc or F9 cancels".to_owned()), "{text:?}");
+
+        // The zone stops allowing it: Setup closes and the letters go back.
+        assert!(packs.capture_held());
+        let revoked = PackSettings {
+            revision: 3,
+            can_configure: false,
+            ..zone
+        };
+        packs.settings(Some(4), Some(revoked));
+        assert!(!packs.capture_held(), "Setup closed gives the letters back");
+        let text = hud_text(&mut packs);
+        assert!(
+            text.contains(&"Setup closed: the zone no longer allows it".to_owned()),
+            "{text:?}"
+        );
+    }
+
+    /// The editor takes the keyboard's letters while it is open: A adds a
+    /// gate, D takes the last off, Esc closes it unsaved. When the client
+    /// hands the letters back (four seconds without one), the editor stays
+    /// open, its letters do nothing, and the editor key takes them again.
+    #[test]
+    fn time_trial_editor_holds_the_letters_and_takes_them_back() {
+        let free = default_reserved();
+        let mut packs = on_test_clock();
+        packs.start(&load_example("time-trial"), 4, free.clone());
+        packs.arena(Some("nowhere"));
+        let mut last = None;
+        let mut go = |packs: &mut Packs, secs: f64, me: oss_sandbox::client::Player| {
+            fly(packs, &mut last, secs, me, "nowhere", &free);
+        };
+        go(&mut packs, 0.5, at(2000.0, 2000.0));
+        assert!(route_key(&mut packs, "F8").0);
+        assert!(packs.capture_held(), "the editor holds the letters");
+        route_key(&mut packs, "A");
+        go(&mut packs, 0.5, at(2400.0, 2000.0));
+        route_key(&mut packs, "A");
+        route_key(&mut packs, "A");
+        route_key(&mut packs, "D");
+        let text = hud_text(&mut packs);
+        assert!(
+            text.contains(&"Course editor: 2 gates".to_owned()),
+            "{text:?}"
+        );
+        assert!(
+            text.contains(&"A add  D remove  S save".to_owned()),
+            "{text:?}"
+        );
+        assert!(text.contains(&"Esc or F8 cancels".to_owned()), "{text:?}");
+
+        // Flying to the next gate's place takes longer than the client's
+        // idle time: it hands the letters back, and the editor stays open.
+        go(&mut packs, 5.0, at(2800.0, 2000.0));
+        assert!(!packs.capture_held());
+        let text = hud_text(&mut packs);
+        assert!(
+            text.contains(&"Course editor: 2 gates".to_owned()),
+            "{text:?}"
+        );
+        assert!(text.contains(&"F8 to go on editing".to_owned()), "{text:?}");
+        assert!(!route_key(&mut packs, "A").0, "A is not the pack's now");
+        assert!(route_key(&mut packs, "F8").0);
+        assert!(packs.capture_held(), "F8 took the letters again");
+        route_key(&mut packs, "A");
+        assert!(hud_text(&mut packs).contains(&"Course editor: 3 gates".to_owned()));
+
+        // Esc closes it unsaved (the arena has no course: nothing is drawn),
+        // and the letters go back.
+        route_key(&mut packs, "Esc");
+        assert!(!packs.capture_held());
+        assert_eq!(hud_text(&mut packs), Vec::<String>::new());
+
+        // F8 while it holds the letters closes it too, unsaved.
+        route_key(&mut packs, "F8");
+        assert!(packs.capture_held());
+        assert!(hud_text(&mut packs).contains(&"Course editor: 0 gates".to_owned()));
+        route_key(&mut packs, "F8");
+        assert!(!packs.capture_held());
+        assert_eq!(hud_text(&mut packs), Vec::<String>::new());
+    }
+
+    /// The player writing a message while the editor holds the letters:
+    /// a letter that is not the editor's hands everything typed since the
+    /// letters were taken to the chat line (the capture ends, the editor
+    /// stays open), and so does Space. Only the commands before it acted.
+    #[test]
+    fn time_trial_editor_hands_a_message_to_the_chat_line() {
+        let free = default_reserved();
+        let mut packs = on_test_clock();
+        packs.start(&load_example("time-trial"), 4, free.clone());
+        packs.arena(Some("nowhere"));
+        fly(
+            &mut packs,
+            &mut None,
+            0.5,
+            at(2000.0, 2000.0),
+            "nowhere",
+            &free,
+        );
+        let chat = |out: &[Request]| -> Vec<String> {
+            out.iter()
+                .filter_map(|r| match r {
+                    Request::ChatInput(t) => Some(t.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        route_key(&mut packs, "F8");
+        route_key(&mut packs, "A");
+        let (taken, out) = route_key(&mut packs, "H");
+        assert!(taken);
+        assert_eq!(chat(&out), ["ah"]);
+        assert!(!packs.capture_held(), "the chat line has the keys");
+        let text = hud_text(&mut packs);
+        assert!(
+            text.contains(&"Course editor: 1 gates".to_owned()),
+            "{text:?}"
+        );
+        assert!(text.contains(&"F8 to go on editing".to_owned()), "{text:?}");
+
+        // Space ends the capture: what was typed goes to the line, and
+        // nothing is saved by a word that ends in S.
+        route_key(&mut packs, "F8");
+        route_key(&mut packs, "S");
+        let out = packs.release_capture_typing();
+        assert_eq!(chat(&out), ["s"]);
+        assert!(!packs.capture_held());
+        route_key(&mut packs, "F8");
+        route_key(&mut packs, "S");
+        assert!(
+            hud_text(&mut packs).contains(&"S again: drop yours".to_owned()),
+            "a fresh capture asks again, and one gate is no course"
+        );
+
+        // Backspace takes a gate off and a letter off what goes back; a
+        // digit is a message too.
+        route_key(&mut packs, "A");
+        route_key(&mut packs, "Backspace");
+        let (_, out) = route_key(&mut packs, "7");
+        assert_eq!(chat(&out), ["s7"]);
+        assert!(hud_text(&mut packs).contains(&"Course editor: 1 gates".to_owned()));
+    }
+
+    /// Saving a course of the player's own resets their best lap on it, so
+    /// the first S only says so, and A or D in between asks again.
+    #[test]
+    fn time_trial_editor_asks_before_saving() {
+        let free = default_reserved();
+        let mut packs = on_test_clock();
+        packs.start(&load_example("time-trial"), 4, free.clone());
+        packs.arena(Some("nowhere"));
+        let mut last = None;
+        let mut go = |packs: &mut Packs, me: oss_sandbox::client::Player| {
+            fly(packs, &mut last, 0.5, me, "nowhere", &free);
+        };
+        go(&mut packs, at(2000.0, 2000.0));
+        route_key(&mut packs, "F8");
+        route_key(&mut packs, "A");
+        go(&mut packs, at(2400.0, 2000.0));
+        route_key(&mut packs, "A");
+        route_key(&mut packs, "S");
+        let text = hud_text(&mut packs);
+        assert!(
+            text.contains(&"S again: save, best reset".to_owned()),
+            "{text:?}"
+        );
+        assert!(
+            text.contains(&"Course editor: 2 gates".to_owned()),
+            "not saved yet"
+        );
+        route_key(&mut packs, "A");
+        route_key(&mut packs, "S");
+        route_key(&mut packs, "D");
+        let text = hud_text(&mut packs);
+        assert!(
+            text.contains(&"Esc or F8 cancels".to_owned()),
+            "D cleared it: {text:?}"
+        );
+        route_key(&mut packs, "S");
+        route_key(&mut packs, "S");
+        go(&mut packs, at(2000.0, 2100.0));
+        let text = hud_text(&mut packs);
+        assert!(text.contains(&"Your course".to_owned()), "{text:?}");
+        assert!(!packs.capture_held());
     }
 
     /// A best lap that Time Trial 1.0.0 saved for its one course (under

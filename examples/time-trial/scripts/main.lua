@@ -21,18 +21,31 @@
 -- arena's own course that its owner placed on the map (the feature's pack
 -- choices: feature.start, feature.gates and feature.finish) with the zone's
 -- (its pack settings, which staff set up in game), and courses.lua by
--- arena name. Home opens the course editor: Insert puts a gate where your
--- ship is, Delete takes the last one off, End saves the course for you alone
--- (and prints it, ready for courses.lua). Saving an empty course goes back to
--- the zone's.
+-- arena name.
 --
--- Zone staff also get Setup (PgUp, or F8 if PgUp is taken), bound only once
--- the zone allows them, so everyone else keeps both keys: the same keys lay
--- a course for everyone in the arena, saved in the zone's settings for this
--- pack. Setup edits the zone course you are at (the one whose START is
--- nearest), even while you race a course of your own, or lays a new one;
--- saving an empty one removes it. A client or a zone without pack settings
--- just has no zone courses.
+-- The editor key (F8, or F9 or F10 when the player has bound a game key to
+-- it, since the client keeps those from packs) opens the course editor,
+-- which takes the keyboard's letters while it is open: A puts a gate where
+-- your ship is, D (or Backspace) takes the last one off, S then S again
+-- saves the course for you alone (and prints it, ready for courses.lua),
+-- and Esc or the editor key closes it unsaved. Saving resets your best lap
+-- on that course, and the panel says so before the second S. A course needs
+-- at least two gates: saving fewer drops your own, and the arena's, the
+-- zone's or courses.lua's course is raced again. Flying and firing work as
+-- usual. The client hands the letters back after four seconds without one,
+-- as while you fly to the next gate's place: the editor stays open, and its
+-- key takes them again (press it twice to close it then). Any other letter
+-- or digit, or Space, hands what you typed since the letters were taken to
+-- the chat line, as a message you started. With no key free the pack says
+-- so once.
+--
+-- Zone staff also get Setup (F8, F9 or F10, the first the editor key did not
+-- take), bound only once the zone allows them, so everyone else keeps those
+-- keys: the same letters lay a course for everyone in the arena, saved in the
+-- zone's settings for this pack. Setup edits the zone course you are at (the
+-- one whose START is nearest), even while you race a course of your own, or
+-- lays a new one; saving one of fewer than two gates removes it. A client or
+-- a zone without pack settings just has no zone courses.
 local COURSES = require('courses')
 
 -- Pack settings (client API 0.9.0), or nil in a client without them. The
@@ -53,7 +66,14 @@ local SAMPLE = 0.125       -- seconds between ghost samples (8 a second)
 local MAX_LAP = 300        -- a lap longer than this is not recorded
 local ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
 
-local KEYS = {}            -- action -> the key bound for it
+local KEYS = {}            -- 'edit' and 'setup' -> the key bound for each
+-- Keys that do not type: a letter would catch chat messages that start
+-- with it. Setup takes the first the editor key did not.
+local F_KEYS = { 'F8', 'F9', 'F10' }
+local captured = false     -- the editor holds the keyboard's letters
+local typed = ''           -- the letters it took since then, for the chat line
+local MAX_TYPED = 64       -- more is not a message being written
+local confirm = false      -- S was pressed once: the next S saves
 local arena                -- the arena's name, or nil
 -- The arena's courses, each { name, gates = { {x, y, r}, ... }, finish =
 -- {x, y, r} or nil, id = string or nil, credit = string or nil, own = bool,
@@ -546,8 +566,11 @@ local step -- below
 
 function on_load()
   timer.every(STEP * 1000, function() step() end)
-  for _, k in ipairs({ { 'edit', 'Home' }, { 'add', 'Insert' }, { 'remove', 'Delete' }, { 'save', 'End' } }) do
-    if oss.bind_key(k[2]) then KEYS[k[1]] = k[2] end
+  for _, k in ipairs(F_KEYS) do
+    if oss.bind_key(k) then KEYS.edit = k break end
+  end
+  if not KEYS.edit then
+    print('Time Trial: no key is free for the course editor (F8, F9 and F10 are all the game\'s)')
   end
 end
 
@@ -556,8 +579,8 @@ end
 -- then only says so.
 local function bind_setup()
   if KEYS.setup or not can_configure or not can_configure() then return end
-  for _, k in ipairs({ 'PgUp', 'F8' }) do
-    if oss.bind_key(k) then
+  for _, k in ipairs(F_KEYS) do
+    if k ~= KEYS.edit and oss.bind_key(k) then
       KEYS.setup = k
       return
     end
@@ -601,10 +624,17 @@ local function report_zone_courses()
   end
 end
 
+-- Closes the editor or Setup, unsaved, and hands the letters back.
+local function close_editor()
+  editing, setup, draft, confirm = false, false, {}, false
+  if captured then oss.release_keys() end
+  captured = false
+end
+
 function on_arena_enter(name)
   arena = name
   stop()
-  editing, setup, draft = false, false, {}
+  close_editor()
   last_x = nil
   bind_setup()
   load_course()
@@ -614,7 +644,7 @@ end
 
 function on_arena_leave()
   arena, course, courses, race_list = nil, nil, {}, nil
-  editing, setup = false, false
+  close_editor()
   stop()
 end
 
@@ -623,7 +653,7 @@ end
 function on_settings()
   bind_setup()
   if setup and not may_setup() then
-    setup = false
+    close_editor()
     show('Setup closed: the zone no longer allows it', 'red', 3)
   end
   if running then
@@ -687,20 +717,59 @@ function step()
   last_x, last_y = me.x, me.y
 end
 
+-- Takes the keyboard's letters for the editor. The client refuses while the
+-- player is writing a message (or another pack or a text field has them).
+local function take_letters(k)
+  captured, typed, confirm = oss.capture_keys(), '', false
+  if not captured then show('Finish your message first, then ' .. k, 'yellow', 3) end
+end
+
+-- The player is writing a message, not editing: what the editor took goes
+-- to the chat line (the client ends the capture), and the editor stays open.
+local function hand_back(more)
+  oss.chat_input(typed .. (more or ''))
+  captured, typed, confirm = false, '', false
+end
+
+-- A key that types: a letter or a digit.
+local function types(key)
+  return #key == 1 and key:match('%w') ~= nil
+end
+
 function on_ui_event(ev)
+  -- The client took the letters back: the editor stays open, and its key
+  -- takes them again. Esc closed it before this arrives. On Space and the
+  -- like the player is writing a message: it gets what was typed.
+  if ev.kind == 'release' then
+    if ev.reason == 'typing' and typed ~= '' then
+      oss.chat_input(typed)
+    end
+    captured, typed, confirm = false, '', false
+    return
+  end
   if ev.kind ~= 'key' or not ev.down then return end
+  local open = editing or setup
+  if ev.key == 'Esc' and open then
+    close_editor()
+    return
+  end
   if ev.key == KEYS.setup then
+    if setup and not captured then
+      take_letters(KEYS.setup)
+      return
+    end
     stop()
-    draft = {}
     if setup then
-      setup = false
+      close_editor()
       return
     end
     if not may_setup() then
       show('Only zone staff can set up courses here', 'red', 3)
       return
     end
+    draft, confirm = {}, false
     editing, setup = false, true
+    if not captured then take_letters(KEYS.setup) end
     local target = setup_target()
     if target then
       setup_key, setup_name = target.zone_key, target.name
@@ -712,23 +781,52 @@ function on_ui_event(ev)
     return
   end
   if ev.key == KEYS.edit then
-    editing = not editing
-    setup = false
+    -- Open without the letters (the client took them back): take them
+    -- again. Open with them: close, unsaved. Setup open: the editor instead.
+    if editing and not captured then
+      take_letters(KEYS.edit)
+      return
+    end
+    if editing then
+      close_editor()
+      return
+    end
     stop()
-    draft = {}
-    if editing and course then
+    editing, setup, draft, confirm = true, false, {}, false
+    if course then
       for i, g in ipairs(course.gates) do draft[i] = { g[1], g[2], g[3] } end
     end
+    if not captured then take_letters(KEYS.edit) end
     return
   end
-  if not editing and not setup then return end
+  if not open or not captured then return end
   local me = oss.me()
-  if ev.key == KEYS.add and me and me.x then
+  local command = ev.key == 'A' or ev.key == 'D' or ev.key == 'S' or ev.key == 'Backspace'
+  if not command then
+    if types(ev.key) then hand_back(ev.key:lower()) end
+    return
+  end
+  if ev.key == 'Backspace' then
+    typed = typed:sub(1, -2)
+  elseif #typed < MAX_TYPED then
+    typed = typed .. ev.key:lower()
+  end
+  if ev.key ~= 'S' then confirm = false end
+  if ev.key == 'A' and me and me.x then
     draft[#draft + 1] = { math.floor(me.x), math.floor(me.y), #draft == 0 and 128 or 112 }
-  elseif ev.key == KEYS.remove then
+  elseif ev.key == 'D' or ev.key == 'Backspace' then
     draft[#draft] = nil
-  elseif ev.key == KEYS.save and setup then
-    setup = false
+  elseif ev.key == 'S' and not confirm then
+    confirm = true
+    if setup then
+      show(#draft < 2 and 'S again removes it from the zone' or 'S again saves it for the zone', 'yellow', 3)
+    else
+      show(#draft < 2 and 'S again drops your course' or 'S again saves: your best lap resets', 'yellow', 3)
+    end
+  elseif ev.key == 'S' and setup then
+    setup, confirm = false, false
+    if captured then oss.release_keys() end
+    captured = false
     local held = (zone_settings() or {})[setup_key]
     if #draft < 2 and not held then
       show('Nothing to save', 'white', 2)
@@ -742,7 +840,7 @@ function on_ui_event(ev)
       show('Not saved: ' .. tostring(why), 'red', 4)
       print('Time Trial: zone course not saved (' .. tostring(why) .. ')')
     end
-  elseif ev.key == KEYS.save then
+  elseif ev.key == 'S' then
     if #draft >= 2 then
       oss.save(key('course'), encode_course(draft))
       local lines = {}
@@ -754,10 +852,10 @@ function on_ui_event(ev)
       show('Course saved: ' .. #draft .. ' gates', 'green', 3)
     else
       oss.save(key('course'), nil)
-      show("Back to the zone's course", 'green', 3)
+      show('Your own course dropped', 'green', 3)
     end
     forget_best()
-    editing = false
+    close_editor()
     load_course()
   end
 end
@@ -930,21 +1028,31 @@ local function panel(ui)
   local y = 44
   ui.panel(x, y, w, 64, { title = course and course.name or 'Time Trial' })
   local cx = x + w / 2
-  if setup then
-    ui.text(cx, y + 18, 'Zone setup: ' .. #draft .. ' gates', { color = 'yellow', align = 'center' })
-    ui.text(cx, y + 32, (KEYS.add or '?') .. ' add  ' .. (KEYS.remove or '?') .. ' remove', { align = 'center' })
-    ui.text(cx, y + 46, (KEYS.save or '?') .. ' save  ' .. (KEYS.setup or '?') .. ' cancel', { align = 'center' })
-    return
-  end
-  if editing then
-    ui.text(cx, y + 18, 'Course editor: ' .. #draft .. ' gates', { color = 'yellow', align = 'center' })
-    ui.text(cx, y + 32, (KEYS.add or '?') .. ' add  ' .. (KEYS.remove or '?') .. ' remove', { align = 'center' })
-    ui.text(cx, y + 46, (KEYS.save or '?') .. ' save  ' .. (KEYS.edit or '?') .. ' cancel', { align = 'center' })
+  if setup or editing then
+    local title = setup and 'Zone setup: ' or 'Course editor: '
+    ui.text(cx, y + 18, title .. #draft .. ' gates', { color = 'yellow', align = 'center' })
+    ui.text(cx, y + 32, 'A add  D remove  S save', { align = 'center' })
+    local k = setup and KEYS.setup or KEYS.edit
+    if confirm then
+      local what
+      if #draft < 2 then
+        what = setup and 'S again: remove it' or 'S again: drop yours'
+      else
+        what = setup and 'S again: save for all' or 'S again: save, best reset'
+      end
+      ui.text(cx, y + 46, what, { color = 'yellow', align = 'center' })
+    elseif captured then
+      ui.text(cx, y + 46, 'Esc or ' .. k .. ' cancels', { align = 'center' })
+    else
+      ui.text(cx, y + 46, k .. ' to go on editing', { color = 'yellow', align = 'center' })
+    end
     return
   end
   if not course then
     ui.text(cx, y + 24, 'No course in this arena', { align = 'center' })
-    ui.text(cx, y + 40, (KEYS.edit or 'Home') .. ' lays one', { color = 'yellow', align = 'center' })
+    if KEYS.edit then
+      ui.text(cx, y + 40, KEYS.edit .. ' lays one', { color = 'yellow', align = 'center' })
+    end
     if may_setup() then
       ui.text(cx, y + 54, KEYS.setup .. ' sets one up for the zone', { align = 'center' })
     end
