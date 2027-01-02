@@ -310,9 +310,15 @@ impl Sandbox {
         let text = match next {
             Some((key, name)) => match self.pack_list.style_row(key) {
                 Some(row) if row.entry.is_some() && self.pack_list.personal_styles_barred() => {
-                    format!(
-                        "HUD style: {name}, kept off for now: it waits for an arena that allows your own styles."
-                    )
+                    if self.personal_style_waiting {
+                        format!("HUD style: {name}, waiting for this arena's rules.")
+                    } else {
+                        // Said here: the policy check doesn't say it again.
+                        self.personal_style_warned = true;
+                        format!(
+                            "HUD style: {name}, kept off: this arena doesn't allow your own styles."
+                        )
+                    }
                 }
                 Some(row) if row.state != State::On => format!(
                     "HUD style: {name}, {}.",
@@ -352,6 +358,9 @@ impl Sandbox {
         // one's: until it comes, or [`Self::PERSONAL_STYLE_WAIT_S`] after the
         // player is in the arena (one whose entry brings none has no rule),
         // nothing changes either. Without the grant no policy comes.
+        // The wait's clock starts only once the player is in the arena: it
+        // is cleared until then, so no earlier wait carries over.
+        self.personal_style_waiting = false;
         if let Some(net) = &self.net {
             let session = &net.session;
             let due = self.hud_policy_zone.is_some()
@@ -359,6 +368,8 @@ impl Sandbox {
                 && session.hud_policy().is_none();
             let in_arena = session.state() == oss_session::State::Playing;
             if session.pid().is_none() || (due && !in_arena) {
+                self.personal_style_wait = None;
+                self.personal_style_waiting = true;
                 return;
             }
             if due {
@@ -366,6 +377,7 @@ impl Sandbox {
                     .personal_style_wait
                     .get_or_insert(self.clock + Self::PERSONAL_STYLE_WAIT_S);
                 if self.clock < until {
+                    self.personal_style_waiting = true;
                     return;
                 }
             }
@@ -376,11 +388,20 @@ impl Sandbox {
             .and_then(|n| n.session.hud_policy())
             .is_none_or(|p| p.personal_styles);
         let choices = self.pack_list.set_personal_styles(allowed);
-        if choices.is_empty() {
+        self.apply_switches(choices);
+        if allowed {
+            self.personal_style_warned = false;
             return;
         }
-        self.apply_switches(choices);
-        if !allowed {
+        // Told once when an arena keeps the player's own pick off, whether it
+        // was running or waiting (the first arena, or one entered with it
+        // off), and not again until an arena allows it.
+        let kept_off = self
+            .pack_list
+            .picked_row()
+            .is_some_and(|row| row.entry.is_some() && row.state == State::Style);
+        if kept_off && !self.personal_style_warned {
+            self.personal_style_warned = true;
             self.message(
                 "This arena doesn't allow your own HUD style: it is off here.",
                 color::YELLOW,
@@ -2519,6 +2540,9 @@ mod tests {
         struct Zone {
             server: oss_net::Server<u8>,
             personal: Vec<u8>,
+            /// Grants `hud_layout` (so it sends arena policies); true unless
+            /// a test says otherwise.
+            hud_layout: bool,
         }
 
         impl Zone {
@@ -2528,6 +2552,7 @@ mod tests {
                 Zone {
                     server,
                     personal: Vec::new(),
+                    hud_layout: true,
                 }
             }
 
@@ -2558,7 +2583,7 @@ mod tests {
                         let ack = Frame::control(Message::CapsAck(CapsAck {
                             ext_protocol: ext::PROTO,
                             caps: Capabilities {
-                                hud_layout: true,
+                                hud_layout: self.hud_layout,
                                 personal_packs: self.personal.clone(),
                                 ..Capabilities::default()
                             },
@@ -2678,37 +2703,10 @@ mod tests {
         #[test]
         fn a_personal_style_follows_the_arenas_policy() {
             use crate::game::input::InputState;
-            let examples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
-            let dir = std::env::temp_dir()
-                .join(format!("oss-personal-style-policy-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&dir);
-            std::fs::create_dir_all(&dir).unwrap();
-            std::fs::copy(examples.join("compact-hud.zip"), dir.join("mine.zip")).unwrap();
+            let (mut s, mut zone, mut now, dir) = personal_style_zone("policy", true);
             let id = "foundation.compact-hud";
-            let mut zone = Zone::new();
-            zone.personal = vec![ext::personal_scope::HUD_STYLE];
-            let mut now = 0;
-            let mut s = Sandbox::for_test();
-            let cfg = oss_session::SessionConfig {
-                name: "tester".into(),
-                ..Default::default()
-            };
-            // The game offers both scopes ([`crate::game::online`]).
-            let mut cfg = cfg;
-            if let Some(caps) = cfg.extensions.as_mut() {
-                caps.personal_packs =
-                    vec![ext::personal_scope::ALL, ext::personal_scope::HUD_STYLE];
-            }
-            let mut net =
-                crate::game::online::Online::detached(oss_session::Session::new(cfg, 0, 1));
-            net.set_server("a.example:5000");
-            s.net = Some(net);
-            s.load_personal_packs(&dir);
-            assert!(!s.pack_host.is_running(id), "no grant yet");
-            pump(&mut s, &mut zone, &mut now, 2_000);
-            events(&mut s);
-            assert!(!s.pack_host.is_running(id), "granted, not picked");
-            // The HUD menu's S: the zone has no style, so the first is yours.
+            s.update(&mut InputState::default());
+            // S before the first arena: the style waits for its rules.
             s.open_hud_menu();
             s.hud_edit_input(
                 &[crate::game::input::Stroke::press(
@@ -2718,6 +2716,11 @@ mod tests {
             );
             assert_eq!(s.pack_list.style_pick(), Some("personal:mine.zip"));
             assert!(!s.pack_host.is_running(id), "not in an arena yet");
+            let waiting = "HUD style: Compact HUD (yours), waiting for this arena's rules.";
+            assert!(
+                s.chat.lines(2000, 100).iter().any(|l| l.text == waiting),
+                "S says it waits"
+            );
 
             let mut input = InputState::default();
             let warned = |s: &Sandbox| {
@@ -2739,6 +2742,9 @@ mod tests {
                     pump(s, zone, now, 200);
                     events(s);
                     s.update(&mut input);
+                    if s.net.as_ref().unwrap().session.state() != oss_session::State::Playing {
+                        assert_eq!(s.personal_style_wait, None, "no wait carried over");
+                    }
                     let mut early = s.pack_host.is_running(id);
                     zone.send(&EnteringArena {});
                     pump(s, zone, now, 300);
@@ -2756,10 +2762,14 @@ mod tests {
                     s.update(&mut input);
                     early
                 };
-            // The first arena disallows personal styles: it never starts.
+            // The first arena disallows personal styles: it never starts, and
+            // the player is told.
+            // A wait left from before: cleared until the player is in it.
+            s.personal_style_wait = Some(0.0);
             let early = arena(&mut s, &mut zone, &mut now, Some(false));
             assert!(!early, "not started before the first arena's policy");
             assert!(!s.pack_host.is_running(id), "the first arena keeps it off");
+            assert_eq!(warned(&s), 1, "told of the saved pick kept off");
             // An arena that sends no policy: once the wait runs out, it runs,
             // as the style.
             let early = arena(&mut s, &mut zone, &mut now, None);
@@ -2769,16 +2779,85 @@ mod tests {
             // An arena that disallows personal styles stops it, once.
             arena(&mut s, &mut zone, &mut now, Some(false));
             assert!(!s.pack_host.is_running(id), "this arena keeps it off");
-            assert_eq!(warned(&s), 1);
+            assert_eq!(warned(&s), 2);
             // On to another that disallows them: never started on the way,
             // and no second warning.
             let early = arena(&mut s, &mut zone, &mut now, Some(false));
             assert!(!early, "not started before the arena's policy");
             assert!(!s.pack_host.is_running(id));
-            assert_eq!(warned(&s), 1);
+            assert_eq!(warned(&s), 2, "no second warning");
             // The next arena sends no policy: it starts again.
             arena(&mut s, &mut zone, &mut now, None);
             assert!(s.pack_host.runs_as_style(id), "no policy here: it runs");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// A sandbox online with the `compact-hud` example as the player's
+        /// own pack, logged in to a zone that grants personal HUD styles
+        /// (and `hud_layout` if `hud_layout`), with no arena yet.
+        fn personal_style_zone(
+            name: &str,
+            hud_layout: bool,
+        ) -> (Sandbox, Zone, u64, std::path::PathBuf) {
+            let examples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+            let dir = std::env::temp_dir()
+                .join(format!("oss-personal-style-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::copy(examples.join("compact-hud.zip"), dir.join("mine.zip")).unwrap();
+            let id = "foundation.compact-hud";
+            let mut zone = Zone::new();
+            zone.personal = vec![ext::personal_scope::HUD_STYLE];
+            zone.hud_layout = hud_layout;
+            let mut now = 0;
+            let mut s = Sandbox::for_test();
+            let cfg = oss_session::SessionConfig {
+                name: "tester".into(),
+                ..Default::default()
+            };
+            // The game offers both scopes ([`crate::game::online`]).
+            let mut cfg = cfg;
+            if let Some(caps) = cfg.extensions.as_mut() {
+                caps.personal_packs =
+                    vec![ext::personal_scope::ALL, ext::personal_scope::HUD_STYLE];
+            }
+            let mut net =
+                crate::game::online::Online::detached(oss_session::Session::new(cfg, 0, 1));
+            net.set_server("a.example:5000");
+            s.net = Some(net);
+            s.load_personal_packs(&dir);
+            assert!(!s.pack_host.is_running(id), "no grant yet");
+            pump(&mut s, &mut zone, &mut now, 2_000);
+            events(&mut s);
+            assert!(!s.pack_host.is_running(id), "granted, not picked");
+            (s, zone, now, dir)
+        }
+
+        /// #701: a zone that grants personal packs but not `hud_layout`
+        /// sends no policy, so a picked personal style starts as soon as the
+        /// player is in an arena, with no wait.
+        #[test]
+        fn without_hud_layout_a_personal_style_starts_at_once() {
+            use crate::game::input::InputState;
+            let (mut s, mut zone, mut now, dir) = personal_style_zone("no-layout", false);
+            let id = "foundation.compact-hud";
+            assert!(
+                s.pack_list
+                    .pick_style(Some("personal:mine.zip".into()))
+                    .is_empty()
+            );
+            let mut input = InputState::default();
+            s.update(&mut input);
+            assert!(!s.pack_host.is_running(id), "no arena yet");
+            zone.send(&PlayerId {
+                pid: 3,
+                arena: None,
+            });
+            pump(&mut s, &mut zone, &mut now, 200);
+            events(&mut s);
+            s.update(&mut input);
+            assert!(s.pack_host.runs_as_style(id), "no policy comes: it runs");
+            assert!(!s.personal_style_waiting);
             let _ = std::fs::remove_dir_all(&dir);
         }
     }

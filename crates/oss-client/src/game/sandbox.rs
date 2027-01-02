@@ -136,6 +136,12 @@ pub struct Sandbox {
     /// The zone whose grant includes `hud_layout`, so its arenas send a
     /// `HUD_POLICY`.
     hud_policy_zone: Option<String>,
+    /// The player's own HUD style waits for the arena's `HUD_POLICY` now
+    /// (or for the first arena): the HUD menu says so.
+    personal_style_waiting: bool,
+    /// The player was told an arena keeps their own HUD style off; told
+    /// again only after an arena allows it.
+    personal_style_warned: bool,
     pub(super) statbox: StatBox,
     /// The player moved the statbox's selection; the next layout gives it
     /// to the packs as theirs.
@@ -738,6 +744,8 @@ impl Sandbox {
             arena_change: false,
             personal_style_wait: None,
             hud_policy_zone: None,
+            personal_style_waiting: false,
+            personal_style_warned: false,
             statbox: StatBox::default(),
             statbox_moved: false,
             statbox_pick: None,
