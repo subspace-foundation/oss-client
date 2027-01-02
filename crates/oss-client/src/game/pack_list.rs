@@ -445,7 +445,9 @@ pub struct PackList {
     /// never saved: the pack a browser preview is trying
     /// ([`Self::pick_style_for_visit`]). The player's own pick clears it, as
     /// do a zone change and the pack ceasing to be a style
-    /// ([`Self::end_style_visit`]).
+    /// ([`Self::end_style_visit`]). The preview picks again on every
+    /// hand-over, a reload included, so the pack it is trying is the style
+    /// again even after the player picked another in the HUD menu.
     visit_style: Option<String>,
 }
 
@@ -1887,6 +1889,33 @@ mod tests {
             "no change"
         );
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// #673: a pick for the visit doesn't follow the game to a zone. A zone
+    /// change, by either path, drops it and stops the style, and nothing
+    /// was saved.
+    #[test]
+    fn a_visit_pick_clears_on_a_zone_change() {
+        let mut list = PackList::default();
+        assert!(!list.local(&style("example.tried"), 9), "no pick yet");
+        let on = || Choice::TurnOn {
+            pack_id: "example.tried".into(),
+            pack_idx: 9,
+        };
+        let off = || Choice::TurnOff {
+            pack_id: "example.tried".into(),
+        };
+        assert_eq!(list.pick_style_for_visit("example.tried".into()), [on()]);
+        assert_eq!(list.picked_style(), Some("example.tried"));
+        assert_eq!(list.in_zone(Some("a.example:5000")), [off()]);
+        assert_eq!(list.picked_style(), None);
+        assert_eq!(list.rows[0].state, State::Style);
+
+        assert!(list.new_zone(None).is_empty(), "back offline: no pick");
+        assert_eq!(list.pick_style_for_visit("example.tried".into()), [on()]);
+        assert_eq!(list.new_zone(Some("b.example:5000")), [off()]);
+        assert_eq!(list.picked_style(), None);
+        assert!(list.prefs.styles.is_empty(), "never saved");
     }
 
     /// #627: the picked style gives its stock sheets while it runs, its
